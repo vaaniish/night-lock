@@ -90,38 +90,40 @@ final class ShieldBackdrop: NSView {
     }
 }
 
-/// ASCII rings shrink toward the center and fade before returning to the edge.
+/// Layers of ASCII arcs converge and break into smaller marks near the center.
 final class ASCIITunnelView: NSView {
     private struct Mark {
         let direction: CGVector
         let glyph: CGGlyph
+        let fragment: CGGlyph
         let strength: Double
+        let breakupAt: Double
+        let drift: Double
+    }
+
+    private struct Layer {
+        let font: CTFont
+        let rings: [[Mark]]
+        let travel: Double
+        let offset: Double
+        let intensity: Double
+    }
+
+    private struct GlyphBatch {
+        var glyphs: [CGGlyph] = []
+        var points: [CGPoint] = []
     }
 
     private static let loopDuration: TimeInterval = 18
     private static let frameInterval: TimeInterval = 1.0 / 24
-    private static let ringCount = 8
-    private static let marksPerRing = 360
-    private static let font = CTFontCreateWithName("Menlo-Regular" as CFString, 10, nil)
-    private static let glyphs: [CGGlyph] = {
-        let characters = Array("..::--=+*#@".utf16)
-        var glyphs = Array(repeating: CGGlyph(), count: characters.count)
-        CTFontGetGlyphsForCharacters(font, characters, &glyphs, characters.count)
-        return glyphs
-    }()
-    private static let marks: [Mark] = (0..<(ringCount * marksPerRing)).map { index in
-        let seed = hash(UInt32(index + 1) &* 2_654_435_761)
-        let spacing = 2 * Double.pi / Double(marksPerRing)
-        let jitter = (Double(seed & 255) / 255 - 0.5) * spacing
-        let angle = Double(index % marksPerRing) * spacing + jitter
-        let contour = 1 + 0.025 * cos(3 * angle) + 0.012 * sin(5 * angle)
-        let thickness = 0.042 * (Double((seed >> 8) & 255) / 255 - 0.5)
-        let radius = contour + thickness
-        let glyph = glyphs[Int((seed >> 16) % UInt32(glyphs.count))]
-        let strength = 0.28 + 0.72 * Double(seed >> 24) / 255
-        return Mark(direction: CGVector(dx: radius * cos(angle), dy: radius * sin(angle)),
-                    glyph: glyph, strength: strength)
-    }
+    private static let layers: [Layer] = [
+        makeLayer(size: 8, ringCount: 9, marksPerRing: 225, seed: 27,
+                  travel: 0.49, offset: 0.05, intensity: 0.49, characters: "....:::++*"),
+        makeLayer(size: 11, ringCount: 8, marksPerRing: 180, seed: 73,
+                  travel: 0.58, offset: 0.02, intensity: 0.65, characters: "..::+**=/#@"),
+        makeLayer(size: 17, ringCount: 7, marksPerRing: 130, seed: 121,
+                  travel: 0.65, offset: 0.08, intensity: 1, characters: "#++**=:/@@")
+    ]
     private let birth = ProcessInfo.processInfo.systemUptime
     private var timer: Timer?
     var previewTime: TimeInterval? { didSet { needsDisplay = true } }
@@ -150,6 +152,35 @@ final class ASCIITunnelView: NSView {
         return mixed ^ (mixed >> 13)
     }
 
+    private static func makeLayer(size: CGFloat, ringCount: Int, marksPerRing: Int, seed: UInt32,
+                                  travel: Double, offset: Double, intensity: Double, characters: String) -> Layer {
+        let font = CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
+        let codes = Array((characters + ".:").utf16)
+        var glyphs = Array(repeating: CGGlyph(), count: codes.count)
+        CTFontGetGlyphsForCharacters(font, codes, &glyphs, codes.count)
+        let characterCount = codes.count - 2
+        let spacing = 2 * Double.pi / Double(marksPerRing)
+        let rings: [[Mark]] = (0..<ringCount).map { ring in
+            (0..<marksPerRing).map { index in
+                let sample = hash((UInt32(ring * marksPerRing + index + 1) &* 2_654_435_761) ^ seed)
+                let jitter = Double(sample & 255) / 255 - 0.5
+                let spread = Double((sample >> 8) & 255) / 255 - 0.5
+                let angle = (Double(index) + jitter) * spacing
+                let contour = 1 + 0.025 * cos(3 * angle) + 0.012 * sin(5 * angle)
+                let radius = contour + spread * 0.065
+                let arc = 0.66 + 0.34 * cos(5 * angle + Double(ring))
+                let variation = Double(sample >> 24) / 255
+                let mark = Int((sample >> 16) % UInt32(characterCount))
+                let fragment = characterCount + Int(sample & 1)
+                return Mark(direction: CGVector(dx: radius * cos(angle), dy: radius * sin(angle)),
+                            glyph: glyphs[mark], fragment: glyphs[fragment],
+                            strength: (0.50 + 0.50 * variation) * arc,
+                            breakupAt: 0.47 + 0.17 * arc + 0.07 * variation, drift: spread * 0.085)
+            }
+        }
+        return Layer(font: font, rings: rings, travel: travel, offset: offset, intensity: intensity)
+    }
+
     private static func smooth(_ begin: Double, _ end: Double, _ value: Double) -> Double {
         let t = min(1, max(0, (value - begin) / (end - begin)))
         return t * t * (3 - 2 * t)
@@ -162,36 +193,47 @@ final class ASCIITunnelView: NSView {
         let cycle = elapsed.truncatingRemainder(dividingBy: Self.loopDuration) / Self.loopDuration
         let scale = min(bounds.width, bounds.height)
         let center = CGPoint(x: bounds.midX + scale * 0.045, y: bounds.midY + scale * 0.055)
-        let radiusX = bounds.width * 0.56
-        let radiusY = min(bounds.height * 0.63, radiusX * 0.73)
+        let radiusX = bounds.width * 0.57
+        let radiusY = min(bounds.height * 0.64, radiusX * 0.73)
         let quietWidth = min(bounds.width * 0.42, 305)
         let quietHeight = min(bounds.height * 0.42, 290)
-        let opacity = ShieldDesign.isDark(effectiveAppearance) ? 0.38 : 0.32
+        let opacity = ShieldDesign.isDark(effectiveAppearance) ? 0.64 : 0.48
         let bands = 24
-        var glyphGroups = Array(repeating: [CGGlyph](), count: bands + 1)
-        var positionGroups = Array(repeating: [CGPoint](), count: bands + 1)
-        for ring in 0..<Self.ringCount {
-            let progress = (cycle + Double(ring) / Double(Self.ringCount)).truncatingRemainder(dividingBy: 1)
-            let shrink = 1 - 0.60 * progress
-            let fade = Self.smooth(0, 0.16, progress) * (1 - Self.smooth(0.74, 1, progress))
-            let start = ring * Self.marksPerRing
-            for mark in Self.marks[start..<(start + Self.marksPerRing)] {
-                let x = center.x + mark.direction.dx * radiusX * shrink
-                let y = center.y + mark.direction.dy * radiusY * shrink
-                let quiet = hypot((x - bounds.midX) / quietWidth, (y - bounds.midY) / quietHeight)
-                let edge = min(x - bounds.minX, bounds.maxX - x, y - bounds.minY, bounds.maxY - y)
-                let light = mark.strength * fade * Self.smooth(0.82, 1.30, quiet) * Self.smooth(10, 84, edge)
-                let band = Int(light * Double(bands))
-                guard band > 0 else { continue }
-                glyphGroups[band].append(mark.glyph)
-                positionGroups[band].append(CGPoint(x: x - 3, y: y - 3))
+        var batches = Array(repeating: GlyphBatch(), count: Self.layers.count * bands)
+        let sizes = Self.layers.map { CTFontGetSize($0.font) }
+        func add(_ glyph: CGGlyph, x: CGFloat, y: CGFloat, light: Double, layer: Int) {
+            let band = Int(light * Double(bands - 1))
+            guard band > 0 else { return }
+            let batch = layer * bands + band
+            batches[batch].glyphs.append(glyph)
+            batches[batch].points.append(CGPoint(x: x - 0.30 * sizes[layer], y: y - 0.32 * sizes[layer]))
+        }
+        for (layerIndex, layer) in Self.layers.enumerated() {
+            for (ringIndex, ring) in layer.rings.enumerated() {
+                let offset = layer.offset + Double(ringIndex) / Double(layer.rings.count)
+                let progress = (cycle + offset).truncatingRemainder(dividingBy: 1)
+                let shrink = 1 - layer.travel * progress
+                let fade = Self.smooth(0, 0.12, progress) * (1 - Self.smooth(0.79, 1, progress))
+                for mark in ring {
+                    let breakup = Self.smooth(mark.breakupAt, mark.breakupAt + 0.21, progress)
+                    let distance = shrink + breakup * mark.drift
+                    let x = center.x + mark.direction.dx * radiusX * distance
+                    let y = center.y + mark.direction.dy * radiusY * distance
+                    let edge = min(x - bounds.minX, bounds.maxX - x, y - bounds.minY, bounds.maxY - y)
+                    let quiet = hypot((x - bounds.midX) / quietWidth, (y - bounds.midY) / quietHeight)
+                    let mask = Self.smooth(0.88, 1.33, quiet) * Self.smooth(4, 52, edge)
+                    let light = mark.strength * layer.intensity * fade * mask
+                    add(mark.glyph, x: x, y: y, light: light * (1 - breakup), layer: layerIndex)
+                    add(mark.fragment, x: x, y: y, light: light * breakup * 0.68, layer: 0)
+                }
             }
         }
         context.saveGState()
         let color = ShieldDesign.accent
-        for band in 1...bands where !glyphGroups[band].isEmpty {
-            context.setFillColor(color.withAlphaComponent(opacity * Double(band) / Double(bands)).cgColor)
-            CTFontDrawGlyphs(Self.font, glyphGroups[band], positionGroups[band], glyphGroups[band].count, context)
+        for (index, batch) in batches.enumerated() where !batch.glyphs.isEmpty {
+            let alpha = opacity * Double(index % bands) / Double(bands - 1)
+            context.setFillColor(color.withAlphaComponent(alpha).cgColor)
+            CTFontDrawGlyphs(Self.layers[index / bands].font, batch.glyphs, batch.points, batch.glyphs.count, context)
         }
         context.restoreGState()
     }
