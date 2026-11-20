@@ -9,7 +9,7 @@ final class ShieldAnimationPicker: NSView {
 
     var selected: ShieldAnimation { didSet { refreshSelection() } }
 
-    init(selected: ShieldAnimation, onSelection: @escaping (ShieldAnimation) -> Void) {
+    init(selected: ShieldAnimation, availableWidth: CGFloat, onSelection: @escaping (ShieldAnimation) -> Void) {
         self.selected = selected
         self.onSelection = onSelection
         options = ShieldAnimation.allCases.map { animation in
@@ -30,8 +30,9 @@ final class ShieldAnimationPicker: NSView {
             button.action = #selector(choose(_:))
         }
 
-        let rows = stride(from: 0, to: options.count, by: 3).map { start in
-            let row = NSStackView(views: Array(options[start..<min(start + 3, options.count)]))
+        let columns = availableWidth >= 460 ? 3 : 2
+        let rows = stride(from: 0, to: options.count, by: columns).map { start in
+            let row = NSStackView(views: Array(options[start..<min(start + columns, options.count)]))
             row.orientation = .horizontal
             row.distribution = .fillEqually
             row.spacing = 6

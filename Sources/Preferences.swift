@@ -20,6 +20,7 @@ enum InterfaceAccent: String, CaseIterable {
     }
 
     var color: NSColor { Self.palette[self]! }
+    func resolvedColor(dark: Bool) -> NSColor { dark ? colors.dark : colors.light }
 
     private static let palette = Dictionary(uniqueKeysWithValues: allCases.map { accent in
         let colors = accent.colors

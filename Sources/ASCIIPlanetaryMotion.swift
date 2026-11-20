@@ -1,131 +1,45 @@
 import Foundation
 
 enum ASCIIPlanetaryMotion {
-    static func blackHole(_ phase: Double, in canvas: ASCIICanvas) {
-        let angle = turn(phase)
-        let tilt = -0.16
-        let cosine = cos(tilt)
-        let sine = sin(tilt)
-
-        scan(canvas, width: 0.98, height: 0.55) { x, y, grain in
-            let u = x * cosine + y * sine
-            let v = y * cosine - x * sine
-            let radius = hypot(u, v)
-            guard radius > 0.226 else { return }
-
-            let orbitY = v / 0.285
-            let diskRadius = hypot(u, orbitY)
-            let azimuth = atan2(orbitY, u)
-            let rotation = azimuth - angle
-            let filaments = sin(44 * diskRadius - 3 * rotation + 0.6 * sin(2 * rotation))
-            let fineFilaments = sin(83 * diskRadius + 5 * rotation)
-            let clumps = 0.71 + 0.18 * cos(2 * rotation - 1.5) + 0.11 * grain
-            let diskEdge = ramp(0.30, 0.39, diskRadius) * (1 - ramp(0.72, 0.97, diskRadius))
-            let innerHeat = 1 - ramp(0.38, 0.81, diskRadius)
-            let beaming = 0.79 - 0.21 * cos(azimuth)
-            let outerFlow = peak(diskRadius - 0.875, 0.068) * (0.073 + 0.01 * grain)
-            let disk = diskEdge * beaming * clumps * (0.24 + 0.18 * filaments + 0.07 * fineFilaments + 0.24 * innerHeat)
-                + outerFlow
-
-            let photonWidth = 0.025 + 0.009 * (1 + sin(rotation))
-            let photon = peak(radius - 0.257, photonWidth)
-                * (0.50 + 0.13 * cos(2 * rotation) - 0.12 * cos(azimuth))
-            let lensHeight = v > 0 ? 0.46 : 0.38
-            let lensDistance = hypot(u / 0.42, v / lensHeight)
-            let lensFade = ramp(0.055, 0.29, abs(v))
-            let lensGrain = 0.69 + 0.18 * cos(6 * rotation) + 0.13 * grain
-            let lensArc = peak(lensDistance - 1, 0.16) * lensFade * lensGrain * (v > 0 ? 0.43 : 0.31)
-            let lensTrace = peak(lensDistance - 1.07, 0.15) * lensFade * grain * 0.14
-            let brightness = min(0.84, 1.16 * (max(disk, photon, lensArc) + lensTrace))
-            guard brightness > 0.056 else { return }
-
-            let ink: ASCIIInk
-            if brightness > 0.47 {
-                ink = .cream
-            } else if photon > 0.18 || innerHeat > 0.37 && disk > 0.15 {
-                ink = .gold
-            } else if lensArc > disk && grain > 0.32 {
-                ink = .rose
-            } else {
-                ink = grain > 0.40 ? .rose : .violet
-            }
-            canvas.plot(x, y, glyph(brightness, grain), brightness, ink)
-        }
-    }
-
-    static func planet(_ phase: Double, in canvas: ASCIICanvas) {
-        let angle = turn(phase)
-        let tilt = 0.27
-        let cosine = cos(tilt)
-        let sine = sin(tilt)
-
-        scan(canvas, width: 0.96, height: 0.52) { x, y, grain in
-            let u = x * cosine + y * sine
-            let v = y * cosine - x * sine
-            let bodyX = u / 0.48
-            let bodyY = v / 0.438
-            let bodyRadiusSquared = bodyX * bodyX + bodyY * bodyY
-            let orbitY = v / 0.37
-            let ringRadius = hypot(u, orbitY)
-            let isRing = ringRadius > 0.543 && ringRadius < 0.937
-            if isRing && (v <= 0 || bodyRadiusSquared > 1) {
-                let azimuth = atan2(orbitY, u)
-                let rotation = azimuth - angle
-                let ringEdge = ramp(0.543, 0.575, ringRadius) * (1 - ramp(0.886, 0.937, ringRadius))
-                let ringGap = 1 - 0.91 * peak(ringRadius - 0.765, 0.028)
-                let streaks = 0.74 + 0.14 * sin(145 * ringRadius) + 0.12 * sin(65 * ringRadius + 2 * rotation)
-                let ringShadow = v > 0 ? 1 - 0.68 * peak(azimuth - 0.96, 0.48) : 1
-                let brightness = ringEdge * ringGap * streaks * ringShadow
-                    * (0.35 + 0.17 * grain + 0.10 * cos(5 * rotation))
-                if brightness > 0.06 {
-                    let ink: ASCIIInk = brightness > 0.35 ? .cream : (ringRadius < 0.71 ? .gold : .rose)
-                    canvas.plot(x, y, glyph(brightness, grain), brightness, ink)
-                    return
-                }
-            }
-
-            guard bodyRadiusSquared <= 1 else { return }
-            let z = sqrt(1 - bodyRadiusSquared)
-            let longitude = atan2(bodyX, z) - angle
-            let latitude = asin(bodyY)
-            let wave = 0.15 * sin(3 * longitude + 18 * latitude)
-            let belts = cos(22 * latitude + wave)
-            let threads = sin(58 * latitude + 0.4 * cos(4 * longitude) + 2 * wave)
-            let storm = ramp(0.95, 0.999, cos(longitude + 0.53)) * peak(latitude + 0.30, 0.115)
-            let sunlight = ramp(-0.31, 0.85, -0.63 * bodyX + 0.39 * bodyY + 0.69 * z)
-            let ringShade = 1 - 0.19 * peak(v - 0.055 - 0.045 * bodyX, 0.047)
-            let limb = ramp(0.79, 1, bodyRadiusSquared)
-            let brightness = (0.16 + sunlight * (0.33 + 0.14 * belts + 0.05 * threads + 0.15 * storm + 0.10 * limb))
-                * (0.86 + 0.14 * grain) * ringShade
-
-            let ink: ASCIIInk
-            if sunlight < 0.14 {
-                ink = .violet
-            } else if belts > 0.40 || storm > 0.29 {
-                ink = .cream
-            } else {
-                ink = belts > -0.53 ? .gold : .rose
-            }
-            canvas.plot(x, y, glyph(brightness, grain), brightness, ink)
-        }
-    }
-
     static func earth(_ phase: Double, in canvas: ASCIICanvas) {
-        let angle = 0.20 - turn(phase)
+        let cycle = turn(phase)
+        let angle = 0.20 - cycle
         let rotationCosine = cos(angle)
         let rotationSine = sin(angle)
         let axialTilt = 0.16
         let tiltCosine = cos(axialTilt)
         let tiltSine = sin(axialTilt)
-        let radius = 0.70
-        let cloudDrift = 0.17 * sin(turn(phase))
+        let aspect = max(canvas.halfWidth, canvas.halfHeight)
+        let smallDisplay = ramp(0.048, 0.13, canvas.rowStep)
+        let radius = 0.82 + 0.04 * ramp(1, 1.4, aspect) - 0.13 * smallDisplay
+        let cloudDrift = 0.17 * sin(cycle)
         let atlas = earthAtlas
+        let moonRadius = max(0.14, min(0.21, 1.65 * canvas.rowStep))
+        let orbitInset = moonRadius + max(0.065, 2.6 * canvas.rowStep)
+        let majorSpan = max(0, aspect - orbitInset)
+        let minorSpan = max(0, 1 - orbitInset)
+        // Use the corners on square displays and follow the long axis on rectangular ones.
+        let skew = 0.40 + 0.94 * ramp(1, 1.42, aspect)
+        let majorPhase = 0.5 * atan2(minorSpan * minorSpan * sin(2 * skew),
+                                     majorSpan * majorSpan + minorSpan * minorSpan * cos(2 * skew))
+        let orbit = cycle + majorPhase + 0.24
+        let along = majorSpan * cos(orbit)
+        let across = minorSpan * cos(orbit - skew)
+        let portrait = canvas.halfHeight > canvas.halfWidth
+        let moonX = portrait ? across : along
+        let moonY = portrait ? along : across
+        let moonInFront = sin(orbit - majorPhase) > 0
+        let glyphClearance = 0.26 * canvas.columnStep
+
+        drawStars(cycle, in: canvas, earthRadius: radius, moonX: moonX, moonY: moonY, moonRadius: moonRadius)
 
         scan(canvas, width: radius, height: radius) { x, y, grain in
             let sphereX = x / radius
             let sphereY = y / radius
             let distanceSquared = sphereX * sphereX + sphereY * sphereY
             guard distanceSquared <= 1 else { return }
+            // Glyphs are batched by color, so mask the occulted samples before plotting.
+            guard !moonInFront || hypot(x - moonX, y - moonY) > moonRadius + glyphClearance else { return }
 
             let sphereZ = sqrt(1 - distanceSquared)
             let globeY = sphereY * tiltCosine + sphereZ * tiltSine
@@ -183,6 +97,60 @@ enum ASCIIPlanetaryMotion {
             let brightness = 0.105 + surface * daylight * (0.80 + 0.20 * grain)
                 + limb * (0.023 + daylight * 0.065)
             canvas.plot(x, y, glyph(brightness, grain), brightness, ink)
+        }
+
+        scan(canvas, width: moonRadius, height: moonRadius) { x, y, grain in
+            let sphereX = x / moonRadius
+            let sphereY = y / moonRadius
+            let distanceSquared = sphereX * sphereX + sphereY * sphereY
+            guard distanceSquared <= 1 else { return }
+            guard moonInFront || hypot(moonX + x, moonY + y) > radius + glyphClearance else { return }
+
+            let sphereZ = sqrt(1 - distanceSquared)
+            let sun = -0.76 * sphereX + 0.28 * sphereY + 0.59 * sphereZ
+            let daylight = ramp(-0.28, 0.91, sun)
+            let maria = peak(hypot(sphereX + 0.29, 1.3 * (sphereY - 0.21)), 0.60)
+                + 0.65 * peak(hypot(1.3 * (sphereX - 0.24), sphereY + 0.22), 0.46)
+            let crater = hypot(sphereX + 0.32, sphereY + 0.43)
+            let craterRim = peak(crater - 0.23, 0.10) * 0.13
+            let texture = 0.68 - 0.27 * maria + craterRim + 0.11 * grain
+            let brightness = 0.16 + daylight * texture
+            canvas.plot(moonX + x, moonY + y, glyph(brightness, grain), brightness, .cream)
+        }
+    }
+
+    private static func drawStars(
+        _ cycle: Double,
+        in canvas: ASCIICanvas,
+        earthRadius: Double,
+        moonX: Double,
+        moonY: Double,
+        moonRadius: Double
+    ) {
+        let spacing = max(0.18, 4.8 * canvas.columnStep, 3.2 * canvas.rowStep)
+        let edgeInset = max(0.055, 2.15 * canvas.rowStep)
+        let width = max(0, canvas.halfWidth - edgeInset)
+        let height = max(0, canvas.halfHeight - edgeInset)
+        let columns = Int(width / spacing)
+        let rows = Int(height / spacing)
+        let clearance = 0.55 * canvas.rowStep
+        for row in -rows...rows {
+            for column in -columns...columns {
+                let grain = grainAt(column + 53, row + 79)
+                guard grain > 0.25 else { continue }
+                let jitterX = (grainAt(column + 277, row - 31) - 0.5) * 0.82
+                let jitterY = (grainAt(column - 151, row + 137) - 0.5) * 0.82
+                let x = (Double(column) + jitterX) * spacing
+                let y = (Double(row) + jitterY) * spacing
+                guard abs(x) < width, abs(y) < height,
+                      hypot(x, y) > earthRadius + clearance,
+                      hypot(x - moonX, y - moonY) > moonRadius + clearance else { continue }
+                let shimmer = 0.89 + 0.11 * cos(cycle + 6 * grain)
+                let brightness = (0.15 + 0.20 * grain) * shimmer
+                let character: Character = grain > 0.96 ? "+" : grain > 0.81 ? "'" : "."
+                let ink: ASCIIInk = grain > 0.66 ? .cream : .blue
+                canvas.plot(x, y, character, brightness, ink)
+            }
         }
     }
 

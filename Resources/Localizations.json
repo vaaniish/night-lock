@@ -98,12 +98,9 @@
     "shieldAnimations": "Animation",
     "animation-tunnel": "Tunnel",
     "animation-radioWaves": "Radio waves",
-    "animation-galaxy": "Galaxy",
     "animation-starfield": "Starfield",
     "animation-jellyfish": "Jellyfish",
     "animation-plasma": "Plasma",
-    "animation-blackHole": "Black hole",
-    "animation-planet": "Ringed planet",
     "animation-earth": "Earth"
   },
   "ru": {
@@ -205,12 +202,9 @@
     "shieldAnimations": "Анимация",
     "animation-tunnel": "Тоннель",
     "animation-radioWaves": "Радиоволны",
-    "animation-galaxy": "Галактика",
     "animation-starfield": "Звёздное поле",
     "animation-jellyfish": "Медузы",
     "animation-plasma": "Плазма",
-    "animation-blackHole": "Чёрная дыра",
-    "animation-planet": "Планета с кольцами",
     "animation-earth": "Земля"
   },
   "es": {
@@ -312,12 +306,9 @@
     "shieldAnimations": "Animación",
     "animation-tunnel": "Túnel",
     "animation-radioWaves": "Ondas de radio",
-    "animation-galaxy": "Galaxia",
     "animation-starfield": "Campo estelar",
     "animation-jellyfish": "Medusas",
     "animation-plasma": "Plasma",
-    "animation-blackHole": "Agujero negro",
-    "animation-planet": "Planeta con anillos",
     "animation-earth": "Tierra"
   },
   "fr": {
@@ -419,12 +410,9 @@
     "shieldAnimations": "Animation",
     "animation-tunnel": "Tunnel",
     "animation-radioWaves": "Ondes radio",
-    "animation-galaxy": "Galaxie",
     "animation-starfield": "Champ étoilé",
     "animation-jellyfish": "Méduses",
     "animation-plasma": "Plasma",
-    "animation-blackHole": "Trou noir",
-    "animation-planet": "Planète à anneaux",
     "animation-earth": "Terre"
   },
   "pt": {
@@ -526,12 +514,9 @@
     "shieldAnimations": "Animação",
     "animation-tunnel": "Túnel",
     "animation-radioWaves": "Ondas de rádio",
-    "animation-galaxy": "Galáxia",
     "animation-starfield": "Campo estelar",
     "animation-jellyfish": "Águas-vivas",
     "animation-plasma": "Plasma",
-    "animation-blackHole": "Buraco negro",
-    "animation-planet": "Planeta com anéis",
     "animation-earth": "Terra"
   },
   "zh": {
@@ -633,12 +618,9 @@
     "shieldAnimations": "动画",
     "animation-tunnel": "隧道",
     "animation-radioWaves": "无线电波",
-    "animation-galaxy": "星系",
     "animation-starfield": "星空",
     "animation-jellyfish": "水母",
     "animation-plasma": "等离子体",
-    "animation-blackHole": "黑洞",
-    "animation-planet": "环状行星",
     "animation-earth": "地球"
   },
   "hi": {
@@ -740,12 +722,9 @@
     "shieldAnimations": "ऐनिमेशन",
     "animation-tunnel": "सुरंग",
     "animation-radioWaves": "रेडियो तरंगें",
-    "animation-galaxy": "आकाशगंगा",
     "animation-starfield": "तारों का क्षेत्र",
     "animation-jellyfish": "जेलीफ़िश",
     "animation-plasma": "प्लाज़्मा",
-    "animation-blackHole": "ब्लैक होल",
-    "animation-planet": "वलय वाला ग्रह",
     "animation-earth": "पृथ्वी"
   },
   "bn": {
@@ -847,12 +826,9 @@
     "shieldAnimations": "অ্যানিমেশন",
     "animation-tunnel": "সুড়ঙ্গ",
     "animation-radioWaves": "রেডিও তরঙ্গ",
-    "animation-galaxy": "ছায়াপথ",
     "animation-starfield": "তারার মাঠ",
     "animation-jellyfish": "জেলিফিশ",
     "animation-plasma": "প্লাজমা",
-    "animation-blackHole": "কৃষ্ণগহ্বর",
-    "animation-planet": "বলয়যুক্ত গ্রহ",
     "animation-earth": "পৃথিবী"
   },
   "ar": {
@@ -954,12 +930,9 @@
     "shieldAnimations": "الرسوم المتحركة",
     "animation-tunnel": "نفق",
     "animation-radioWaves": "موجات الراديو",
-    "animation-galaxy": "المجرة",
     "animation-starfield": "حقل النجوم",
     "animation-jellyfish": "قناديل البحر",
     "animation-plasma": "بلازما",
-    "animation-blackHole": "ثقب أسود",
-    "animation-planet": "كوكب بحلقات",
     "animation-earth": "الأرض"
   },
   "ur": {
@@ -1061,12 +1034,9 @@
     "shieldAnimations": "اینیمیشن",
     "animation-tunnel": "سرنگ",
     "animation-radioWaves": "ریڈیو لہریں",
-    "animation-galaxy": "کہکشاں",
     "animation-starfield": "ستاروں کا میدان",
     "animation-jellyfish": "جیلی فش",
     "animation-plasma": "پلازما",
-    "animation-blackHole": "بلیک ہول",
-    "animation-planet": "حلقوں والا سیارہ",
     "animation-earth": "زمین"
   },
   "id": {
@@ -1168,12 +1138,9 @@
     "shieldAnimations": "Animasi",
     "animation-tunnel": "Terowongan",
     "animation-radioWaves": "Gelombang radio",
-    "animation-galaxy": "Galaksi",
     "animation-starfield": "Medan bintang",
     "animation-jellyfish": "Ubur-ubur",
     "animation-plasma": "Plasma",
-    "animation-blackHole": "Lubang hitam",
-    "animation-planet": "Planet bercincin",
     "animation-earth": "Bumi"
   }
 }

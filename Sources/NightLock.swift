@@ -467,7 +467,11 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let timeCaption = label(configuration.mode == "production" ? "lockRemaining" : "testRemaining",
                                 size: 14, weight: .semibold, color: ShieldDesign.accent)
         let remaining = NSTextField(labelWithString: "––:––:––")
-        remaining.font = .monospacedDigitSystemFont(ofSize: compact ? 65 : 102, weight: .medium)
+        let timerSize: CGFloat = compact ? 65 : 102
+        let timerFont = NSFont.monospacedDigitSystemFont(ofSize: timerSize, weight: .medium)
+        let timerWidth = ("88:88:88" as NSString).size(withAttributes: [.font: timerFont]).width
+        let fittingSize = floor(timerSize * min(1, (width - 8) / timerWidth))
+        remaining.font = .monospacedDigitSystemFont(ofSize: fittingSize, weight: .medium)
         remaining.textColor = ShieldDesign.accent
         remaining.alignment = .center
         remaining.setAccessibilityLabel(timeCaption.stringValue)
@@ -536,7 +540,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
             feedback.widthAnchor.constraint(equalToConstant: width),
             feedback.heightAnchor.constraint(greaterThanOrEqualToConstant: 15)
         ])
-        let picker = ShieldAnimationPicker(selected: animation) { [weak self] choice in
+        let picker = ShieldAnimationPicker(selected: animation, availableWidth: window.frame.width - 2 * margin) { [weak self] choice in
             self?.selectAnimation(choice)
         }
         picker.translatesAutoresizingMaskIntoConstraints = false
@@ -546,7 +550,8 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
             : picker.rightAnchor.constraint(equalTo: backdrop.rightAnchor, constant: -margin)
         NSLayoutConstraint.activate([
             pickerEdge,
-            picker.topAnchor.constraint(equalTo: backdrop.topAnchor, constant: margin)
+            picker.topAnchor.constraint(equalTo: backdrop.topAnchor, constant: margin),
+            picker.widthAnchor.constraint(lessThanOrEqualTo: backdrop.widthAnchor, constant: -2 * margin)
         ])
         animationPicker = picker
         input = field
@@ -708,7 +713,12 @@ struct NightLock {
             let now = Date().timeIntervalSince1970
             agent.latest = try? UIDiagnostics.reply(["ok": true, "extensionAvailable": true, "paired": true,
                 "periodEnd": now + 8 * 3600 + 37 * 60 + 6])
-            let window = ShieldWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+            var previewSize = NSSize(width: 1280, height: 800)
+            if args.count > 8, let width = Int(args[7]), let height = Int(args[8]),
+               (320...3840).contains(width), (400...2160).contains(height) {
+                previewSize = NSSize(width: width, height: height)
+            }
+            let window = ShieldWindow(contentRect: NSRect(origin: .zero, size: previewSize),
                 styleMask: .borderless, backing: .buffered, defer: false)
             agent.buildContent(window)
             agent.updateRemaining(at: now)

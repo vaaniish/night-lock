@@ -122,7 +122,10 @@ enum UIDiagnostics {
     }
 
     static func animationChecks() throws {
-        for (language, _) in AppPreferences.languages {
+        precondition(ShieldAnimation.allCases.count == 6)
+        for name in ["galaxy", "blackHole", "planet"] { precondition(ShieldAnimation(rawValue: name) == nil) }
+        for (index, locale) in AppPreferences.languages.enumerated() {
+            let language = locale.0
             AppPreferences.previewLanguage = language
             defer { AppPreferences.previewLanguage = nil }
             let config = Configuration(version: 2, targetUID: getuid(), startMinute: 1380,
@@ -132,7 +135,9 @@ enum UIDiagnostics {
             let agent = Agent(configuration: config, exchange: { _ in
                 preconditionFailure("Changing the animation must not contact the lock service")
             }, saveAnimation: { saved.append($0) })
-            let rect = NSRect(x: 0, y: 0, width: 700, height: 500)
+            let rect = index.isMultiple(of: 2)
+                ? NSRect(x: 0, y: 0, width: 390, height: 844)
+                : NSRect(x: 0, y: 0, width: 700, height: 500)
             let window = ShieldWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
             let other = ShieldWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
             let secondary = ShieldBackdrop()
@@ -143,7 +148,14 @@ enum UIDiagnostics {
             let shield = window.contentView as! ShieldBackdrop
             secondary.animation = shield.animation
             agent.input?.digits = "12"
-            let countdown = agent.remainingLabel?.stringValue
+            let timer = agent.remainingLabel!
+            let countdown = "88:88:88"
+            timer.stringValue = countdown
+            shield.layoutSubtreeIfNeeded()
+            let timerFrame = timer.convert(timer.bounds, to: shield)
+            let timerTextWidth = (countdown as NSString).size(withAttributes: [.font: timer.font!]).width
+            precondition(shield.bounds.contains(timerFrame) && timerFrame.width + 1 >= timerTextWidth,
+                         "The timer must fit the \(language) shield")
             let toggle = buttons(in: shield).first { $0.identifier?.rawValue == "l10n.shieldAnimations" }!
             let selections = ShieldAnimation.allCases.filter { $0 != shield.animation }
             for choice in selections {

@@ -82,10 +82,13 @@ final class ShieldBackdrop: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let dark = ShieldDesign.isDark(effectiveAppearance)
-        let edge = dark ? NSColor(srgbRed: 0.046, green: 0.060, blue: 0.065, alpha: 1)
-                        : NSColor(srgbRed: 0.934, green: 0.949, blue: 0.939, alpha: 1)
-        let center = dark ? NSColor(srgbRed: 0.098, green: 0.161, blue: 0.147, alpha: 1)
-                          : NSColor(srgbRed: 0.986, green: 0.992, blue: 0.983, alpha: 1)
+        let accent = AppPreferences.accent.resolvedColor(dark: dark)
+        let edgeBase = dark ? NSColor(srgbRed: 0.042, green: 0.052, blue: 0.062, alpha: 1)
+                            : NSColor(srgbRed: 0.948, green: 0.951, blue: 0.956, alpha: 1)
+        let centerBase = dark ? NSColor(srgbRed: 0.073, green: 0.086, blue: 0.099, alpha: 1)
+                              : NSColor(srgbRed: 0.988, green: 0.989, blue: 0.992, alpha: 1)
+        let edge = edgeBase.blended(withFraction: dark ? 0.022 : 0.025, of: accent) ?? edgeBase
+        let center = centerBase.blended(withFraction: dark ? 0.075 : 0.015, of: accent) ?? centerBase
         edge.setFill()
         dirtyRect.fill()
         NSGradient(starting: center, ending: edge)?.draw(fromCenter: NSPoint(x: bounds.midX, y: bounds.midY),
@@ -134,6 +137,8 @@ final class ASCIITunnelView: NSView {
     ]
     private var birth = ProcessInfo.processInfo.systemUptime
     private var timer: Timer?
+    private var tunnelTextScale: CGFloat = 0
+    private var tunnelFonts: [CTFont] = []
     var previewTime: TimeInterval? { didSet { needsDisplay = true } }
     var animation: ShieldAnimation = .tunnel {
         didSet {
@@ -219,7 +224,14 @@ final class ASCIITunnelView: NSView {
         let opacity = dark ? 0.64 : 0.48
         let bands = 24
         var batches = Array(repeating: GlyphBatch(), count: Self.layers.count * bands)
-        let sizes = Self.layers.map { CTFontGetSize($0.font) }
+        let textScale = min(1.65, max(0.68, min(bounds.width, bounds.height) / 800))
+        if textScale != tunnelTextScale {
+            tunnelTextScale = textScale
+            tunnelFonts = Self.layers.map {
+                CTFontCreateCopyWithAttributes($0.font, CTFontGetSize($0.font) * textScale, nil, nil)
+            }
+        }
+        let sizes = tunnelFonts.map(CTFontGetSize)
         func add(_ glyph: CGGlyph, x: CGFloat, y: CGFloat, light: Double, layer: Int) {
             let band = Int(light * Double(bands - 1))
             guard band > 0 else { return }
@@ -256,7 +268,7 @@ final class ASCIITunnelView: NSView {
         for (index, batch) in batches.enumerated() where !batch.glyphs.isEmpty {
             let alpha = opacity * Double(index % bands) / Double(bands - 1)
             context.setFillColor(color.withAlphaComponent(alpha).cgColor)
-            CTFontDrawGlyphs(Self.layers[index / bands].font, batch.glyphs, batch.points, batch.glyphs.count, context)
+            CTFontDrawGlyphs(tunnelFonts[index / bands], batch.glyphs, batch.points, batch.glyphs.count, context)
         }
         context.restoreGState()
     }

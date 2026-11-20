@@ -18,13 +18,20 @@ enum ASCIIOrganicMotion {
     }
 
     private static let medusae = [
-        Medusa(side: -1, elevation: 0.04, size: 0.59, beatCount: 5, beatOffset: 2.1,
+        Medusa(side: -1, elevation: -0.02, size: 0.72, beatCount: 5, beatOffset: 2.1,
                bell: .rose, shadow: .violet, gleam: .rose),
-        Medusa(side: 1, elevation: 0.16, size: 0.62, beatCount: 5, beatOffset: 4.4,
-               bell: .cyan, shadow: .blue, gleam: .cyan),
-        Medusa(side: 0, elevation: 0.24, size: 1, beatCount: 6, beatOffset: 0.8,
-               bell: .cyan, shadow: .violet, gleam: .cream)
+        Medusa(side: 1, elevation: 0.035, size: 0.75, beatCount: 5, beatOffset: 4.4,
+               bell: .cyan, shadow: .blue, gleam: .cyan)
     ]
+    private static let distantMedusae = [
+        Medusa(side: -1, elevation: 0.015, size: 0.49, beatCount: 4, beatOffset: 5.2,
+               bell: .cyan, shadow: .blue, gleam: .cyan),
+        Medusa(side: 1, elevation: -0.025, size: 0.47, beatCount: 4, beatOffset: 3.3,
+               bell: .rose, shadow: .violet, gleam: .rose)
+    ]
+    private static let centralMedusa =
+        Medusa(side: 0, elevation: 0.19, size: 1.12, beatCount: 6, beatOffset: 0.8,
+               bell: .cyan, shadow: .violet, gleam: .cream)
     private static let suspendedInks: [ASCIIInk] = [.blue, .violet, .cyan]
     private static let plasmaRamp = Array(".,:;~=+*#%@")
     private static let plasmaInks: [ASCIIInk] = [.blue, .violet, .rose, .gold, .cyan]
@@ -37,26 +44,41 @@ enum ASCIIOrganicMotion {
 
     static func jellyfish(_ phase: Double, in canvas: ASCIICanvas) {
         let turn = angle(for: phase)
+        let portrait = smooth(1, 1.75, canvas.halfHeight)
+        let landscape = smooth(1, 1.65, canvas.halfWidth)
+        let outerX = canvas.halfWidth * (0.65 + 0.13 * landscape - 0.09 * portrait)
+        let upperX = canvas.halfWidth * (0.51 + 0.03 * portrait)
+        let upperY = 0.50 + 0.12 * portrait - 0.07 * landscape
         suspendedParticles(turn, in: canvas)
-        for medusa in medusae {
-            draw(medusa, turn: turn, in: canvas)
+        for medusa in distantMedusae {
+            let center = Point(x: outerX * medusa.side,
+                               y: canvas.halfHeight * (-0.39 - 0.19 * portrait + medusa.elevation))
+            draw(medusa, at: center, turn: turn, in: canvas)
         }
+        for medusa in medusae {
+            let center = Point(x: upperX * medusa.side,
+                               y: canvas.halfHeight * (upperY + medusa.elevation))
+            draw(medusa, at: center, turn: turn, in: canvas)
+        }
+        draw(centralMedusa, at: Point(x: 0, y: centralMedusa.elevation), turn: turn, in: canvas)
     }
 
-    private static func draw(_ medusa: Medusa, turn: Double, in canvas: ASCIICanvas) {
+    private static func draw(_ medusa: Medusa, at center: Point, turn: Double, in canvas: ASCIICanvas) {
         let size = medusa.size
         let trailPhase = turn + medusa.beatOffset
         let beat = medusa.beatCount * turn + medusa.beatOffset
         let contraction = 0.5 + 0.5 * cos(beat)
         let width = size * (0.43 - 0.059 * contraction)
         let height = size * (0.255 + 0.059 * contraction)
-        let sideDistance = min(0.64 * canvas.halfWidth, 1.40)
-        let x = sideDistance * medusa.side + (0.035 + 0.017 * size) * sin(trailPhase)
-        let y = medusa.elevation + 0.061 * cos(trailPhase) + size * 0.018 * sin(beat)
+        let x = center.x + (0.035 + 0.017 * size) * sin(trailPhase)
+        let y = center.y + 0.061 * cos(trailPhase) + size * 0.018 * sin(beat)
         let tilt = size * 0.095 * sin(trailPhase + 0.7) - medusa.side * 0.11
         let cosine = cos(tilt)
         let sine = sin(tilt)
-        let strength = 0.71 + 0.29 * size
+        let strength = 0.58 + 0.37 * size
+        // Keep the five silhouettes within the frame budget when the font size reaches its cap.
+        let columnStep = max(0.011, canvas.columnStep)
+        let rowStep = max(0.018, canvas.rowStep)
 
         func point(_ localX: Double, _ localY: Double) -> Point {
             Point(x: x + localX * cosine - localY * sine,
@@ -70,7 +92,7 @@ enum ASCIIOrganicMotion {
         }
 
         // Contraction radiates down the filaments with a growing delay.
-        let tendrilSteps = steps(0.67 * size / canvas.rowStep, limit: 43)
+        let tendrilSteps = steps(0.67 * size / rowStep, limit: 43)
         for lane in -4...4 {
             let span = Double(lane) / 4
             let root = 0.88 * span
@@ -84,13 +106,13 @@ enum ASCIIOrganicMotion {
                 let localY = rim(root) - length * depth + size * 0.026 * depth * sin(wave)
                 return point(localX, localY)
             }, ink: lane.isMultiple(of: 2) ? medusa.shadow : medusa.bell) { depth, glyph in
-                let fade = 1 - smooth(0.47, 1, depth)
+                let fade = 1 - smooth(0.53, 1, depth)
                 let light = 0.75 + 0.25 * cos(11 * depth - beat + lag)
-                return (depth > 0.84 ? "." : glyph, strength * fade * light * 0.80)
+                return (depth > 0.84 ? "." : glyph, strength * fade * light * 0.84)
             }
         }
 
-        let armSteps = steps(0.39 * size / canvas.rowStep, limit: 27)
+        let armSteps = steps(0.39 * size / rowStep, limit: 27)
         for lane in -1...1 {
             let span = Double(lane)
             trace(armSteps, in: canvas, curve: { depth in
@@ -105,7 +127,7 @@ enum ASCIIOrganicMotion {
             }
         }
 
-        let bellSteps = steps(2.3 * size * 0.43 / canvas.columnStep, limit: 92)
+        let bellSteps = steps(2.3 * size * 0.43 / columnStep, limit: 92)
         trace(bellSteps, in: canvas, curve: { position in
             let longitude = .pi * position
             return point(-width * cos(longitude), size * 0.042 * sin(longitude))
@@ -113,7 +135,7 @@ enum ASCIIOrganicMotion {
             (glyph, strength * (0.33 + 0.20 * abs(cos(.pi * position))))
         }
 
-        let ribSteps = steps(0.27 * size / canvas.rowStep, limit: 23)
+        let ribSteps = steps(0.27 * size / rowStep, limit: 23)
         for rib in -3...3 {
             let span = Double(rib) / 3.5
             trace(ribSteps, in: canvas, curve: { depth in
@@ -146,7 +168,7 @@ enum ASCIIOrganicMotion {
             return (character, strength * (0.76 + 0.11 * contraction + 0.13 * scallop))
         }
 
-        let glints = steps(0.31 * size / canvas.columnStep, limit: 22)
+        let glints = steps(0.31 * size / columnStep, limit: 22)
         for index in 0..<glints {
             let fraction = Double(index) / Double(glints - 1)
             let longitude = .pi * (0.22 + 0.54 * fraction)
@@ -159,17 +181,19 @@ enum ASCIIOrganicMotion {
     }
 
     private static func suspendedParticles(_ turn: Double, in canvas: ASCIICanvas) {
-        let count = min(102, Int(54 * canvas.halfWidth))
+        let longSide = max(canvas.halfWidth, canvas.halfHeight)
+        let count = min(260, Int(190 + 42 * (longSide - 1)))
         for index in 0..<count {
             let seed = Double(index + 1)
             let fractionX = (seed * 0.7548776662).truncatingRemainder(dividingBy: 1)
             let fractionY = (seed * 0.5698402910).truncatingRemainder(dividingBy: 1)
-            let x = canvas.halfWidth * (fractionX * 1.82 - 0.91) + 0.032 * cos(turn + seed)
-            let y = canvas.halfHeight * (fractionY * 1.78 - 0.89) + 0.038 * sin(turn + 2 * seed)
+            let x = canvas.halfWidth * (fractionX * 1.89 - 0.945) + 0.022 * cos(turn + seed)
+            let y = canvas.halfHeight * (fractionY * 1.89 - 0.945) + 0.027 * sin(turn + 2 * seed)
             let shimmer = 0.5 + 0.5 * cos(2 * turn + seed)
-            let edge = 1 - smooth(0.67, 0.96, max(abs(x / canvas.halfWidth), abs(y / canvas.halfHeight)))
-            canvas.plot(x, y, index.isMultiple(of: 9) ? ":" : ".",
-                        edge * (0.11 + 0.18 * shimmer), suspendedInks[index % suspendedInks.count])
+            let distance = max(abs(x / canvas.halfWidth), abs(y / canvas.halfHeight))
+            let edge = 1 - 0.53 * smooth(0.80, 0.98, distance)
+            canvas.plot(x, y, index.isMultiple(of: 7) ? ":" : ".",
+                        edge * (0.105 + 0.16 * shimmer), suspendedInks[index % suspendedInks.count])
         }
     }
 
@@ -180,23 +204,21 @@ enum ASCIIOrganicMotion {
         let stride = max(1, sqrt(nativeColumns * nativeRows / 2_700))
         let columns = max(1, Int(nativeColumns / stride))
         let rows = max(1, Int(nativeRows / stride))
-        let halfFieldWidth = min(canvas.halfWidth, 2.5)
-        let halfFieldHeight = min(canvas.halfHeight, 1.5)
-        let left = Point(x: -0.56 + 0.24 * sin(turn), y: 0.20 * cos(2 * turn))
-        let right = Point(x: 0.62 + 0.20 * cos(turn), y: -0.26 * sin(2 * turn + 0.8))
+        let left = Point(x: canvas.halfWidth * (-0.43 + 0.12 * sin(turn)),
+                         y: canvas.halfHeight * (0.25 + 0.14 * cos(2 * turn)))
+        let right = Point(x: canvas.halfWidth * (0.43 + 0.12 * cos(turn)),
+                          y: canvas.halfHeight * (-0.25 - 0.14 * sin(2 * turn + 0.8)))
 
         for row in 0..<rows {
             let unitY = 2 * (Double(row) + 0.5) / Double(rows) - 1
-            let y = unitY * halfFieldHeight
+            let y = unitY * canvas.halfHeight
             let driftX = 0.19 * cos(turn + y * 2.2)
-            let edgeY = 1 - smooth(0.60, 1, abs(unitY))
-            guard edgeY > 0.04 else { continue }
+            let edgeY = 1 - 0.42 * smooth(0.81, 1, abs(unitY))
             for column in 0..<columns {
                 let unitX = 2 * (Double(column) + 0.5) / Double(columns) - 1
-                let x = unitX * halfFieldWidth
-                let edgeX = 1 - smooth(0.62, 1, abs(unitX))
+                let x = unitX * canvas.halfWidth
+                let edgeX = 1 - 0.42 * smooth(0.81, 1, abs(unitX))
                 let edge = edgeX * edgeY
-                guard edge > 0.04 else { continue }
 
                 let warpedX = x + driftX
                 let warpedY = y + 0.15 * sin(turn - 2.1 * x)
@@ -206,16 +228,14 @@ enum ASCIIOrganicMotion {
                 let sheet = sin(5.4 * (warpedY - 0.26 * warpedX) + turn)
                 let interference = cos(6.4 * leftDistance + turn) - sin(5.3 * rightDistance - 2 * turn)
                 let field = 0.42 * diagonal + 0.33 * sheet + 0.23 * interference
-                let density = 0.5 + 0.5 * sin(2.58 * field + 0.45 * sin(turn))
-                let opacity = edge * (0.065 + 0.67 * density * density)
-                guard opacity > 0.023 else { continue }
+                let density = 0.5 + 0.5 * sin(2.58 * field)
+                let opacity = edge * (0.14 + 0.55 * density * density)
 
                 let dither = (orderedDither[(row % 4) * 4 + column % 4] + 0.5) / 16 - 0.5
                 let tone = 0.5 + 0.5 * sin(turn + 1.22 * warpedX - 1.1 * warpedY + 0.85 * field)
                 let ink = Int((tone * Double(plasmaInks.count - 1) + 0.48 * dither).rounded())
                 let glyph = Int((density * Double(plasmaRamp.count - 1) + dither).rounded())
-                canvas.plot(unitX * canvas.halfWidth, unitY * canvas.halfHeight,
-                            plasmaRamp[glyph], opacity, plasmaInks[ink])
+                canvas.plot(x, y, plasmaRamp[glyph], opacity, plasmaInks[ink])
             }
         }
     }
