@@ -90,20 +90,17 @@ final class ShieldBackdrop: NSView {
     }
 }
 
-/// ASCII particles spiral toward a shared center. A new particle fades in at the edge
-/// as its predecessor vanishes into the center, so the field keeps falling inward.
+/// Fixed ASCII cells with softly lit rings receding toward the center.
 final class ASCIITunnelView: NSView {
-    private struct Particle {
-        let angle: Double
-        let edge: Double
-        let offset: Double
-        let duration: Double
-        let brightness: Double
-        let seed: UInt32
+    private struct Cell {
+        let point: CGPoint
+        let glyph: CGGlyph
+        let phase: Double
+        let strength: Double
     }
 
     private static let loopDuration: TimeInterval = 18
-    private static let frameInterval: TimeInterval = 1.0 / 20
+    private static let frameInterval: TimeInterval = 1.0 / 24
     private static let font = CTFontCreateWithName("Menlo-Regular" as CFString, 10, nil)
     private static let glyphs: [CGGlyph] = {
         let characters = Array("..::--=+*#@".utf16)
@@ -111,23 +108,10 @@ final class ASCIITunnelView: NSView {
         CTFontGetGlyphsForCharacters(font, characters, &glyphs, characters.count)
         return glyphs
     }()
-    private static let particles: [Particle] = (0..<1800).map { index in
-        let seed = UInt32(index + 1) &* 2_654_435_761
-        func fraction(_ salt: UInt32) -> Double {
-            let value = hash(seed &+ salt &* 1_668_211)
-            return Double(value >> 8) / 16_777_216
-        }
-        let arm = Double(index % 4) * 2 * .pi / 4
-        let dispersed = index % 5 < 2
-        let dispersion = (fraction(1) - fraction(2)) * (dispersed ? 4.5 : 0.44)
-        let duration = fraction(3) < 0.32 ? 6.0 : 9.0
-        return Particle(angle: arm + dispersion, edge: 0.88 + fraction(4) * 0.22,
-            offset: duration * fraction(5), duration: duration,
-            brightness: (dispersed ? 0.42 : 1) * (0.38 + fraction(6) * 0.62),
-            seed: seed)
-    }
     private let birth = ProcessInfo.processInfo.systemUptime
     private var timer: Timer?
+    private var gridBounds = NSRect.zero
+    private var cells = [Cell]()
     var previewTime: TimeInterval? { didSet { needsDisplay = true } }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -141,7 +125,7 @@ final class ASCIITunnelView: NSView {
             guard let self, self.previewTime == nil, self.window?.isVisible == true else { return }
             self.needsDisplay = true
         }
-        animation.tolerance = 0.009
+        animation.tolerance = 0.008
         RunLoop.main.add(animation, forMode: .common)
         timer = animation
         needsDisplay = true
@@ -159,70 +143,66 @@ final class ASCIITunnelView: NSView {
         return t * t * (3 - 2 * t)
     }
 
-    private func point(for particle: Particle, progress: Double, extent: Double) -> CGPoint {
-        let p = progress
-        // The derivative of the radial drop grows throughout the fall. The
-        // late angular turn gives the stream its tighter curl near the center.
-        let drop = p * p * (0.36 + 0.64 * p)
-        let radius = extent * (particle.edge * (1 - drop) + 0.065 * drop)
-        let angle = particle.angle + 0.66 * p + 2.85 * p * p * p
-        let x = cos(angle) * radius
-        let y = sin(angle) * radius * 0.69
-        return CGPoint(x: bounds.midX + x + y * 0.36, y: bounds.midY + y - x * 0.13)
-    }
+    private func updateGrid() {
+        guard gridBounds != bounds else { return }
+        gridBounds = bounds
+        cells.removeAll(keepingCapacity: true)
+        let scale = min(bounds.width, bounds.height)
+        let step = max(12, ceil(max(bounds.width, bounds.height) / 150))
+        let inset = step / 2
+        let quietWidth = min(bounds.width * 0.42, 305)
+        let quietHeight = min(bounds.height * 0.42, 290)
+        let edgeWidth = max(10, bounds.width * 0.11)
+        let edgeHeight = max(22, min(145, bounds.height * 0.24))
+        let depthScale = log(1.19)
+        for (row, y) in stride(from: bounds.minY + inset, to: bounds.maxY - inset, by: step).enumerated() {
+            for (column, x) in stride(from: bounds.minX + inset, to: bounds.maxX - inset, by: step).enumerated() {
+                let dx = x - bounds.midX
+                let dy = y - bounds.midY
+                let clearCenter = Self.smooth(0.82, 1.36, hypot(dx / quietWidth, dy / quietHeight))
+                let edgeX = Self.smooth(9, edgeWidth, min(x - bounds.minX, bounds.maxX - x))
+                let edgeY = Self.smooth(21, edgeHeight, min(y - bounds.minY, bounds.maxY - y))
+                let fade = clearCenter * edgeX * edgeY
+                guard fade > 0.015 else { continue }
 
-    private func screenFade(at point: CGPoint) -> Double {
-        let quietRadius = hypot((point.x - bounds.midX) / min(bounds.width * 0.42, 270),
-                                (point.y - bounds.midY) / min(bounds.height * 0.43, 249))
-        let quiet = 0.038 + 0.962 * Self.smooth(0.45, 1.16, quietRadius)
-        let edge = min(point.x, bounds.width - point.x, point.y, bounds.height - point.y)
-        return quiet * Self.smooth(8, 78, edge)
+                let seed = Self.hash(UInt32(row + 1) &* 2_654_435_761 ^ UInt32(column + 1) &* 1_668_211)
+                guard seed % 7 != 0 else { continue }
+                let glyph = Self.glyphs[Int((seed >> 8) % UInt32(Self.glyphs.count))]
+                let texture = 0.37 + 0.63 * Double(seed >> 24) / 255
+                let u = dx - scale * 0.045
+                let v = (dy - scale * 0.055) * 1.38
+                let radius = max(1, hypot(u, v))
+                let angle = atan2(v, u)
+                let depth = log(radius / (scale * 0.18)) / depthScale + 0.10 * cos(3 * angle)
+                cells.append(Cell(point: CGPoint(x: x - 3, y: y - 3), glyph: glyph,
+                                  phase: 2 * .pi * depth, strength: fade * texture))
+            }
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard bounds.width > 0, bounds.height > 0,
               let context = NSGraphicsContext.current?.cgContext else { return }
+        updateGrid()
         let elapsed = previewTime ?? (window?.isVisible == true ? ProcessInfo.processInfo.systemUptime - birth : 0)
-        let timeInLoop = elapsed.truncatingRemainder(dividingBy: Self.loopDuration)
-        let extent = max(bounds.width * 0.66, bounds.height * 0.85)
-        let dark = ShieldDesign.isDark(effectiveAppearance)
-        let alpha = dark ? [0.08, 0.14, 0.21, 0.30, 0.42, 0.55, 0.66]
-                         : [0.06, 0.11, 0.17, 0.24, 0.33, 0.43, 0.55]
-        var glyphGroups = Array(repeating: [CGGlyph](), count: alpha.count)
-        var positionGroups = Array(repeating: [CGPoint](), count: alpha.count)
-        func add(_ glyph: CGGlyph, at point: CGPoint, intensity: Double) {
-            guard intensity > 0.054 else { return }
-            let band = min(alpha.count - 1, Int(intensity * Double(alpha.count)))
-            glyphGroups[band].append(glyph)
-            positionGroups[band].append(CGPoint(x: point.x.rounded() - 3, y: point.y.rounded() - 3))
-        }
-        for particle in Self.particles {
-            let age = (timeInLoop + particle.offset).truncatingRemainder(dividingBy: particle.duration)
-            let progress = age / particle.duration
-            let point = point(for: particle, progress: progress, extent: extent)
-            let envelope = Self.smooth(0, 0.14, progress) * (1 - Self.smooth(0.83, 1, progress))
-            let glow = particle.brightness * envelope * (0.62 + 0.38 * progress)
-            let intensity = glow * screenFade(at: point)
-            guard intensity > 0.054 else { continue }
-
-            let beat = UInt32(age * 2)
-            let sample = Self.hash(particle.seed &+ beat &* 2_654_435_761)
-            let glyph = Self.glyphs[Int(sample % UInt32(Self.glyphs.count))]
-            add(glyph, at: point, intensity: intensity)
-            // Past positions spread farther apart as the stream accelerates.
-            if progress > 0.29, particle.seed % 3 == 0 {
-                for step in 1...4 {
-                    let lag = Double(step) * 0.042 / particle.duration
-                    let trail = self.point(for: particle, progress: progress - lag, extent: extent)
-                    let strength = (5 - Double(step)) * 0.125
-                    add(Self.glyphs[step - 1], at: trail, intensity: glow * strength * screenFade(at: trail))
-                }
-            }
+        let phase = 2 * .pi * elapsed.truncatingRemainder(dividingBy: Self.loopDuration) / Self.loopDuration
+        let opacity = ShieldDesign.isDark(effectiveAppearance) ? 0.32 : 0.25
+        let bands = 28
+        var glyphGroups = Array(repeating: [CGGlyph](), count: bands + 1)
+        var positionGroups = Array(repeating: [CGPoint](), count: bands + 1)
+        for cell in cells {
+            // Advance the light across stationary glyphs without turning the pattern.
+            let wave = (1 + cos(cell.phase + phase)) * 0.5
+            let light = cell.strength * (0.20 + 0.80 * wave * wave)
+            let band = min(bands, Int(light * Double(bands)))
+            guard band > 0 else { continue }
+            glyphGroups[band].append(cell.glyph)
+            positionGroups[band].append(cell.point)
         }
         context.saveGState()
         let color = ShieldDesign.accent
-        for band in alpha.indices where !glyphGroups[band].isEmpty {
-            context.setFillColor(color.withAlphaComponent(alpha[band]).cgColor)
+        for band in 1...bands where !glyphGroups[band].isEmpty {
+            context.setFillColor(color.withAlphaComponent(opacity * Double(band) / Double(bands)).cgColor)
             CTFontDrawGlyphs(Self.font, glyphGroups[band], positionGroups[band], glyphGroups[band].count, context)
         }
         context.restoreGState()
