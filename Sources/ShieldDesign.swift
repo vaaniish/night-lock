@@ -90,17 +90,18 @@ final class ShieldBackdrop: NSView {
     }
 }
 
-/// Fixed ASCII cells with softly lit rings receding toward the center.
+/// ASCII rings shrink toward the center and fade before returning to the edge.
 final class ASCIITunnelView: NSView {
-    private struct Cell {
-        let point: CGPoint
+    private struct Mark {
+        let direction: CGVector
         let glyph: CGGlyph
-        let phase: Double
         let strength: Double
     }
 
     private static let loopDuration: TimeInterval = 18
     private static let frameInterval: TimeInterval = 1.0 / 24
+    private static let ringCount = 8
+    private static let marksPerRing = 360
     private static let font = CTFontCreateWithName("Menlo-Regular" as CFString, 10, nil)
     private static let glyphs: [CGGlyph] = {
         let characters = Array("..::--=+*#@".utf16)
@@ -108,10 +109,21 @@ final class ASCIITunnelView: NSView {
         CTFontGetGlyphsForCharacters(font, characters, &glyphs, characters.count)
         return glyphs
     }()
+    private static let marks: [Mark] = (0..<(ringCount * marksPerRing)).map { index in
+        let seed = hash(UInt32(index + 1) &* 2_654_435_761)
+        let spacing = 2 * Double.pi / Double(marksPerRing)
+        let jitter = (Double(seed & 255) / 255 - 0.5) * spacing
+        let angle = Double(index % marksPerRing) * spacing + jitter
+        let contour = 1 + 0.025 * cos(3 * angle) + 0.012 * sin(5 * angle)
+        let thickness = 0.042 * (Double((seed >> 8) & 255) / 255 - 0.5)
+        let radius = contour + thickness
+        let glyph = glyphs[Int((seed >> 16) % UInt32(glyphs.count))]
+        let strength = 0.28 + 0.72 * Double(seed >> 24) / 255
+        return Mark(direction: CGVector(dx: radius * cos(angle), dy: radius * sin(angle)),
+                    glyph: glyph, strength: strength)
+    }
     private let birth = ProcessInfo.processInfo.systemUptime
     private var timer: Timer?
-    private var gridBounds = NSRect.zero
-    private var cells = [Cell]()
     var previewTime: TimeInterval? { didSet { needsDisplay = true } }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -143,62 +155,37 @@ final class ASCIITunnelView: NSView {
         return t * t * (3 - 2 * t)
     }
 
-    private func updateGrid() {
-        guard gridBounds != bounds else { return }
-        gridBounds = bounds
-        cells.removeAll(keepingCapacity: true)
-        let scale = min(bounds.width, bounds.height)
-        let step = max(12, ceil(max(bounds.width, bounds.height) / 150))
-        let inset = step / 2
-        let quietWidth = min(bounds.width * 0.42, 305)
-        let quietHeight = min(bounds.height * 0.42, 290)
-        let edgeWidth = max(10, bounds.width * 0.11)
-        let edgeHeight = max(22, min(145, bounds.height * 0.24))
-        let depthScale = log(1.19)
-        for (row, y) in stride(from: bounds.minY + inset, to: bounds.maxY - inset, by: step).enumerated() {
-            for (column, x) in stride(from: bounds.minX + inset, to: bounds.maxX - inset, by: step).enumerated() {
-                let dx = x - bounds.midX
-                let dy = y - bounds.midY
-                let clearCenter = Self.smooth(0.82, 1.36, hypot(dx / quietWidth, dy / quietHeight))
-                let edgeX = Self.smooth(9, edgeWidth, min(x - bounds.minX, bounds.maxX - x))
-                let edgeY = Self.smooth(21, edgeHeight, min(y - bounds.minY, bounds.maxY - y))
-                let fade = clearCenter * edgeX * edgeY
-                guard fade > 0.015 else { continue }
-
-                let seed = Self.hash(UInt32(row + 1) &* 2_654_435_761 ^ UInt32(column + 1) &* 1_668_211)
-                guard seed % 7 != 0 else { continue }
-                let glyph = Self.glyphs[Int((seed >> 8) % UInt32(Self.glyphs.count))]
-                let texture = 0.37 + 0.63 * Double(seed >> 24) / 255
-                let u = dx - scale * 0.045
-                let v = (dy - scale * 0.055) * 1.38
-                let radius = max(1, hypot(u, v))
-                let angle = atan2(v, u)
-                let depth = log(radius / (scale * 0.18)) / depthScale + 0.10 * cos(3 * angle)
-                cells.append(Cell(point: CGPoint(x: x - 3, y: y - 3), glyph: glyph,
-                                  phase: 2 * .pi * depth, strength: fade * texture))
-            }
-        }
-    }
-
     override func draw(_ dirtyRect: NSRect) {
         guard bounds.width > 0, bounds.height > 0,
               let context = NSGraphicsContext.current?.cgContext else { return }
-        updateGrid()
         let elapsed = previewTime ?? (window?.isVisible == true ? ProcessInfo.processInfo.systemUptime - birth : 0)
-        let phase = 2 * .pi * elapsed.truncatingRemainder(dividingBy: Self.loopDuration) / Self.loopDuration
-        let radialPhase = 3 * phase + 0.2 * sin(phase)
-        let opacity = ShieldDesign.isDark(effectiveAppearance) ? 0.46 : 0.35
-        let bands = 28
+        let cycle = elapsed.truncatingRemainder(dividingBy: Self.loopDuration) / Self.loopDuration
+        let scale = min(bounds.width, bounds.height)
+        let center = CGPoint(x: bounds.midX + scale * 0.045, y: bounds.midY + scale * 0.055)
+        let radiusX = bounds.width * 0.56
+        let radiusY = min(bounds.height * 0.63, radiusX * 0.73)
+        let quietWidth = min(bounds.width * 0.42, 305)
+        let quietHeight = min(bounds.height * 0.42, 290)
+        let opacity = ShieldDesign.isDark(effectiveAppearance) ? 0.38 : 0.32
+        let bands = 24
         var glyphGroups = Array(repeating: [CGGlyph](), count: bands + 1)
         var positionGroups = Array(repeating: [CGPoint](), count: bands + 1)
-        for cell in cells {
-            // Advance the light across stationary glyphs without turning the pattern.
-            let wave = (1 + cos(cell.phase + radialPhase)) * 0.5
-            let light = cell.strength * (0.13 + 0.87 * wave * wave)
-            let band = min(bands, Int(light * Double(bands)))
-            guard band > 0 else { continue }
-            glyphGroups[band].append(cell.glyph)
-            positionGroups[band].append(cell.point)
+        for ring in 0..<Self.ringCount {
+            let progress = (cycle + Double(ring) / Double(Self.ringCount)).truncatingRemainder(dividingBy: 1)
+            let shrink = 1 - 0.60 * progress
+            let fade = Self.smooth(0, 0.16, progress) * (1 - Self.smooth(0.74, 1, progress))
+            let start = ring * Self.marksPerRing
+            for mark in Self.marks[start..<(start + Self.marksPerRing)] {
+                let x = center.x + mark.direction.dx * radiusX * shrink
+                let y = center.y + mark.direction.dy * radiusY * shrink
+                let quiet = hypot((x - bounds.midX) / quietWidth, (y - bounds.midY) / quietHeight)
+                let edge = min(x - bounds.minX, bounds.maxX - x, y - bounds.minY, bounds.maxY - y)
+                let light = mark.strength * fade * Self.smooth(0.82, 1.30, quiet) * Self.smooth(10, 84, edge)
+                let band = Int(light * Double(bands))
+                guard band > 0 else { continue }
+                glyphGroups[band].append(mark.glyph)
+                positionGroups[band].append(CGPoint(x: x - 3, y: y - 3))
+            }
         }
         context.saveGState()
         let color = ShieldDesign.accent
