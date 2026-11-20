@@ -1,0 +1,58 @@
+import Foundation
+
+@main
+struct ScheduleTests {
+    static func main() throws {
+        let night = NightSchedule(startMinute: 23 * 60, endMinute: 8 * 60,
+                                  timeZone: "Europe/Moscow")
+        try night.validate()
+
+        // Check every minute of a day, including both sides of midnight.
+        for minute in 0..<1440 {
+            let expected = minute < 480 || minute >= 1380
+            precondition(night.contains(minute: minute) == expected)
+        }
+
+        let parser = ISO8601DateFormatter()
+        func date(_ value: String) -> Date { parser.date(from: value)! }
+        let cases: [(String, Bool)] = [
+            ("2026-11-18T19:59:59Z", false),
+            ("2026-11-18T20:00:00Z", true),
+            ("2026-11-18T21:00:00Z", true),
+            ("2026-11-19T04:59:59Z", true),
+            ("2026-11-19T05:00:00Z", false)
+        ]
+        for (value, expected) in cases {
+            precondition(night.isBlocked(at: date(value)) == expected)
+        }
+
+        let now = date("2026-11-18T20:05:00Z")
+        let deadline = now.addingTimeInterval(15 * 60)
+        precondition(!night.isBlocked(at: now, allowedUntil: deadline))
+        precondition(!night.isBlocked(at: deadline.addingTimeInterval(-0.001),
+                                     allowedUntil: deadline))
+        precondition(night.isBlocked(at: deadline, allowedUntil: deadline))
+        precondition(night.isBlocked(at: deadline.addingTimeInterval(1),
+                                    allowedUntil: deadline))
+
+        let daytime = NightSchedule(startMinute: 9 * 60, endMinute: 17 * 60,
+                                    timeZone: "Europe/Moscow")
+        try daytime.validate()
+        precondition(!daytime.contains(minute: 539))
+        precondition(daytime.contains(minute: 540))
+        precondition(daytime.contains(minute: 1019))
+        precondition(!daytime.contains(minute: 1020))
+
+        for invalid in [
+            NightSchedule(startMinute: -1, endMinute: 480, timeZone: "Europe/Moscow"),
+            NightSchedule(startMinute: 1380, endMinute: 1440, timeZone: "Europe/Moscow"),
+            NightSchedule(startMinute: 480, endMinute: 480, timeZone: "Europe/Moscow"),
+            NightSchedule(startMinute: 1380, endMinute: 480, timeZone: "Invalid/Zone")
+        ] {
+            var rejected = false
+            do { try invalid.validate() } catch { rejected = true }
+            precondition(rejected)
+        }
+        print("PASS: overnight schedule, Moscow time, boundaries, temporary overrides, invalid settings")
+    }
+}
