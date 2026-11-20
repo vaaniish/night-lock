@@ -155,6 +155,8 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var extendButton: NSButton?
     var sleepButton: NSButton?
     var pairingButton: NSButton?
+    private var animationPicker: ShieldAnimationPicker?
+    private var animation = AppPreferences.shieldAnimation
     var remainingLabel: NSTextField?
     var panelText: NSTextField?
     var polling = false
@@ -170,15 +172,18 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var lastConfigurationRead: TimeInterval = 0
     let exchange: ([String: Any]) throws -> Reply
     let openPairing: () -> Void
+    let saveAnimation: (ShieldAnimation) -> Void
     let terminate: () -> Void
 
     init(configuration: Configuration,
          exchange: @escaping ([String: Any]) throws -> Reply = request,
          openPairing: @escaping () -> Void = PairingSetup.openAfterTest,
+         saveAnimation: @escaping (ShieldAnimation) -> Void = AppPreferences.saveShieldAnimation,
          terminate: @escaping () -> Void = { NSApp.terminate(nil) }) {
         self.configuration = configuration
         self.exchange = exchange
         self.openPairing = openPairing
+        self.saveAnimation = saveAnimation
         self.terminate = terminate
     }
 
@@ -219,6 +224,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
             view.needsDisplay = true
         }
         for window in windows { if let content = window.contentView { update(content) } }
+        animationPicker?.refreshSelection()
         remainingLabel?.textColor = ShieldDesign.accent
         input?.setAccessibilityLabel(L10n.text("code"))
     }
@@ -390,7 +396,11 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 window.backgroundColor = .windowBackgroundColor
                 window.isReleasedWhenClosed = false
                 if index == 0 { buildContent(window) }
-                else { window.contentView = ShieldBackdrop() }
+                else {
+                    let backdrop = ShieldBackdrop()
+                    backdrop.animation = animation
+                    window.contentView = backdrop
+                }
                 windows.append(window)
             }
             input?.digits = digits
@@ -416,6 +426,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func buildContent(_ window: NSWindow) {
         let backdrop = ShieldBackdrop()
+        backdrop.animation = animation
         window.contentView = backdrop
         let compact = window.frame.height < 650
         let width = min(600, max(300, window.frame.width - 44))
@@ -525,6 +536,19 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
             feedback.widthAnchor.constraint(equalToConstant: width),
             feedback.heightAnchor.constraint(greaterThanOrEqualToConstant: 15)
         ])
+        let picker = ShieldAnimationPicker(selected: animation) { [weak self] choice in
+            self?.selectAnimation(choice)
+        }
+        picker.translatesAutoresizingMaskIntoConstraints = false
+        backdrop.addSubview(picker)
+        let pickerEdge = isRTL
+            ? picker.leftAnchor.constraint(equalTo: backdrop.leftAnchor, constant: margin)
+            : picker.rightAnchor.constraint(equalTo: backdrop.rightAnchor, constant: -margin)
+        NSLayoutConstraint.activate([
+            pickerEdge,
+            picker.topAnchor.constraint(equalTo: backdrop.topAnchor, constant: margin)
+        ])
+        animationPicker = picker
         input = field
         message = feedback
         countdown = sleepCountdown
@@ -532,6 +556,15 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
         extendButton = extend
         sleepButton = sleep
         updateRemaining()
+    }
+
+    private func selectAnimation(_ choice: ShieldAnimation) {
+        guard choice != animation else { return }
+        animation = choice
+        saveAnimation(choice)
+        for window in windows {
+            (window.contentView as? ShieldBackdrop)?.animation = choice
+        }
     }
 
     func hideShield() {
@@ -542,6 +575,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
         input = nil; message = nil; countdown = nil; extendButton = nil
         sleepButton = nil; remainingLabel = nil
         pairingButton = nil
+        animationPicker = nil
         NSApp.presentationOptions = []
     }
 
@@ -678,9 +712,11 @@ struct NightLock {
                 styleMask: .borderless, backing: .buffered, defer: false)
             agent.buildContent(window)
             agent.updateRemaining(at: now)
-            if let backdrop = window.contentView as? ShieldBackdrop,
-               args.count > 4, let phase = Double(args[4]), (0...3600).contains(phase) {
-                backdrop.tunnel.previewTime = phase
+            if let backdrop = window.contentView as? ShieldBackdrop {
+                backdrop.animation = args.count > 6 ? ShieldAnimation(rawValue: args[6]) ?? .tunnel : .tunnel
+                if args.count > 4, let phase = Double(args[4]), (0...3600).contains(phase) {
+                    backdrop.tunnel.previewTime = phase
+                }
             }
             window.contentView!.layoutSubtreeIfNeeded()
             let view = window.contentView!

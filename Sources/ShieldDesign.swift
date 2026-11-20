@@ -65,6 +65,10 @@ final class NightActionButton: NSButton {
 
 final class ShieldBackdrop: NSView {
     let tunnel = ASCIITunnelView()
+    var animation: ShieldAnimation {
+        get { tunnel.animation }
+        set { tunnel.animation = newValue }
+    }
     override var isOpaque: Bool { true }
 
     override init(frame frameRect: NSRect) {
@@ -128,9 +132,16 @@ final class ASCIITunnelView: NSView {
         makeLayer(size: 17, ringCount: 7, marksPerQuadrant: 33, seed: 121,
                   travel: 0.65, offset: 0.08, intensity: 1, characters: "#++**=:/@@")
     ]
-    private let birth = ProcessInfo.processInfo.systemUptime
+    private var birth = ProcessInfo.processInfo.systemUptime
     private var timer: Timer?
     var previewTime: TimeInterval? { didSet { needsDisplay = true } }
+    var animation: ShieldAnimation = .tunnel {
+        didSet {
+            guard oldValue != animation else { return }
+            birth = ProcessInfo.processInfo.systemUptime
+            needsDisplay = true
+        }
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -194,13 +205,18 @@ final class ASCIITunnelView: NSView {
         guard bounds.width > 0, bounds.height > 0,
               let context = NSGraphicsContext.current?.cgContext else { return }
         let elapsed = previewTime ?? (window?.isVisible == true ? ProcessInfo.processInfo.systemUptime - birth : 0)
+        let dark = ShieldDesign.isDark(effectiveAppearance)
+        if animation != .tunnel {
+            ASCIIAnimations.draw(animation, elapsed: elapsed, in: bounds, dark: dark, context: context)
+            return
+        }
         let cycle = elapsed.truncatingRemainder(dividingBy: Self.loopDuration) / Self.loopDuration
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
         let radiusX = bounds.width * 0.57
         let radiusY = bounds.height * 0.57
         let quietWidth = min(bounds.width * 0.42, 305)
         let quietHeight = min(bounds.height * 0.42, 290)
-        let opacity = ShieldDesign.isDark(effectiveAppearance) ? 0.64 : 0.48
+        let opacity = dark ? 0.64 : 0.48
         let bands = 24
         var batches = Array(repeating: GlyphBatch(), count: Self.layers.count * bands)
         let sizes = Self.layers.map { CTFontGetSize($0.font) }

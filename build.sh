@@ -13,6 +13,9 @@ mkdir -p "$app_dir/Contents/MacOS"
     "$project_dir/Sources/PermissionRepair.swift" \
     "$project_dir/Sources/Pairing.swift" \
     "$project_dir/Sources/ShieldDesign.swift" \
+    "$project_dir/Sources/ASCIIAnimations.swift" "$project_dir/Sources/ASCIICosmicMotion.swift" \
+    "$project_dir/Sources/ASCIIOrganicMotion.swift" "$project_dir/Sources/ASCIIPlanetaryMotion.swift" \
+    "$project_dir/Sources/ShieldAnimationPicker.swift" \
     "$project_dir/Sources/UIDiagnostics.swift" \
     "$project_dir/Sources/NightLock.swift" -o "$app_dir/Contents/MacOS/NightLock"
 /usr/bin/python3 - "$app_dir/Contents/Info.plist" <<'PY'

@@ -25,6 +25,7 @@ enum UIDiagnostics {
         app.setActivationPolicy(.prohibited)
         try dashboardChecks()
         try pairingChecks()
+        try animationChecks()
         precondition(PermissionRepair.shouldReset(build: "new", previous: "old", capable: false))
         precondition(!PermissionRepair.shouldReset(build: "new", previous: "new", capable: false), "Repair must not erase a fresh permission on retry")
         precondition(!PermissionRepair.shouldReset(build: "new", previous: "old", capable: true))
@@ -87,7 +88,7 @@ enum UIDiagnostics {
             let content = window.contentView!
             content.layoutSubtreeIfNeeded()
             let controls = buttons(in: content)
-            precondition(controls.count == 3)
+            precondition(controls.count == 4)
             for button in controls {
                 let center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: content)
                 let hit = content.hitTest(center)
@@ -118,6 +119,53 @@ enum UIDiagnostics {
             precondition(!agent.gate.enabled && !window.isVisible)
         }
         print("PASS: offscreen countdown, numeric input, extension, full stop and sleep action; no power commands executed")
+    }
+
+    static func animationChecks() throws {
+        for (language, _) in AppPreferences.languages {
+            AppPreferences.previewLanguage = language
+            defer { AppPreferences.previewLanguage = nil }
+            let config = Configuration(version: 2, targetUID: getuid(), startMinute: 1380,
+                endMinute: 480, timeZone: "Etc/GMT-3", mode: "production", testUntil: 0,
+                generation: "animation-check")
+            var saved: [ShieldAnimation] = []
+            let agent = Agent(configuration: config, exchange: { _ in
+                preconditionFailure("Changing the animation must not contact the lock service")
+            }, saveAnimation: { saved.append($0) })
+            let rect = NSRect(x: 0, y: 0, width: 700, height: 500)
+            let window = ShieldWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+            let other = ShieldWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+            let secondary = ShieldBackdrop()
+            other.contentView = secondary
+            agent.windows = [window, other]
+            agent.latest = try reply(["ok": true, "paired": true, "extensionAvailable": true])
+            agent.buildContent(window)
+            let shield = window.contentView as! ShieldBackdrop
+            secondary.animation = shield.animation
+            agent.input?.digits = "12"
+            let countdown = agent.remainingLabel?.stringValue
+            let toggle = buttons(in: shield).first { $0.identifier?.rawValue == "l10n.shieldAnimations" }!
+            let selections = ShieldAnimation.allCases.filter { $0 != shield.animation }
+            for choice in selections {
+                toggle.performClick(nil)
+                shield.layoutSubtreeIfNeeded()
+                let sceneButtons = buttons(in: shield).filter { $0.identifier?.rawValue.hasPrefix("l10n.animation-") == true }
+                precondition(sceneButtons.count == ShieldAnimation.allCases.count)
+                let button = sceneButtons.first { $0.identifier?.rawValue == "l10n.\(choice.labelKey)" }!
+                let frame = button.convert(button.bounds, to: shield)
+                precondition(shield.bounds.contains(frame) && !frame.isEmpty, "Animation control is outside \(language) shield")
+                let hit = shield.hitTest(NSPoint(x: frame.midX, y: frame.midY))
+                precondition(hit === button || hit?.isDescendant(of: button) == true, "Pointer cannot reach \(choice) in \(language)")
+                button.performClick(nil)
+                precondition(shield.animation == choice && secondary.animation == choice)
+                precondition(agent.input?.digits == "12" && !agent.acting)
+                precondition(agent.remainingLabel?.stringValue == countdown && agent.extendButton?.isEnabled == true)
+                precondition(!buttons(in: shield).contains { $0.identifier?.rawValue.hasPrefix("l10n.animation-") == true })
+            }
+            precondition(saved == selections)
+            precondition(!agent.gate.enabled && !window.isVisible && !other.isVisible)
+        }
+        print("PASS: all animation choices are clickable, update both displays, and save without changing the lock")
     }
 
     static func pairingChecks() throws {

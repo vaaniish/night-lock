@@ -57,6 +57,12 @@ enum AppPreferences {
         if let previewAccent { return previewAccent }
         return UserDefaults.standard.string(forKey: "interfaceAccent").flatMap(InterfaceAccent.init(rawValue:)) ?? .mint
     }
+    static var shieldAnimation: ShieldAnimation {
+        UserDefaults.standard.string(forKey: "shieldAnimation").flatMap(ShieldAnimation.init(rawValue:)) ?? .tunnel
+    }
+    static func saveShieldAnimation(_ animation: ShieldAnimation) {
+        UserDefaults.standard.set(animation.rawValue, forKey: "shieldAnimation")
+    }
     static var isRTL: Bool { ["ar", "ur"].contains(language) }
     static func broadcast() {
         UserDefaults.standard.synchronize()
