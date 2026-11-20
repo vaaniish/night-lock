@@ -35,7 +35,7 @@ enum ASCIIAnimations {
     }()
     static let duration: Double = 36
 
-    static func draw(_ animation: ShieldAnimation, elapsed: Double, in bounds: CGRect, dark: Bool, context: CGContext) {
+    static func draw(_ animation: ShieldAnimation, elapsed: Double, in bounds: CGRect, context: CGContext) {
         let scale = min(bounds.width, bounds.height) / 2
         let halfWidth = bounds.width / (2 * scale)
         let halfHeight = bounds.height / (2 * scale)
@@ -73,10 +73,10 @@ enum ASCIIAnimations {
         case .plasma: ASCIIOrganicMotion.plasma(phase, in: canvas)
         case .earth: ASCIIPlanetaryMotion.earth(phase, in: canvas)
         }
-        let palette = colors(for: animation, dark: dark)
+        let palette = colors(for: animation)
         context.saveGState()
         for (index, batch) in batches.enumerated() where !batch.glyphs.isEmpty {
-            let alpha = (dark ? 0.90 : 0.76) * Double(index % bands) / Double(bands - 1)
+            let alpha = 0.90 * Double(index % bands) / Double(bands - 1)
             context.setFillColor(palette[index / bands].withAlphaComponent(alpha).cgColor)
             CTFontDrawGlyphs(font, batch.glyphs, batch.points, batch.glyphs.count, context)
         }
@@ -88,8 +88,8 @@ enum ASCIIAnimations {
         let analogous: [NSColor]
         let earth: [NSColor]
 
-        init(accent: InterfaceAccent, dark: Bool) {
-            let base = accent.resolvedColor(dark: dark)
+        init(accent: InterfaceAccent) {
+            let base = accent.color
             monochrome = Array(repeating: base, count: ASCIIInk.allCases.count)
             analogous = ASCIIInk.allCases.map { ink in
                 let shift: CGFloat
@@ -116,13 +116,13 @@ enum ASCIIAnimations {
                 let blend: CGFloat
                 switch ink {
                 case .accent: return base
-                case .blue: (natural, blend) = (dark ? (0.23, 0.49, 0.84) : (0.08, 0.29, 0.57), 0.43)
-                case .cyan: (natural, blend) = (dark ? (0.39, 0.74, 0.88) : (0.10, 0.45, 0.58), 0.48)
-                case .green: (natural, blend) = (dark ? (0.28, 0.60, 0.36) : (0.13, 0.40, 0.22), 0.38)
-                case .sand: (natural, blend) = (dark ? (0.68, 0.49, 0.29) : (0.46, 0.29, 0.13), 0.51)
-                case .gold: (natural, blend) = (dark ? (1.00, 0.79, 0.39) : (0.70, 0.39, 0.10), 0.48)
-                case .cream: (natural, blend) = (dark ? (0.92, 0.93, 0.89) : (0.43, 0.46, 0.54), 0.46)
-                case .violet, .rose: (natural, blend) = (dark ? (0.47, 0.45, 0.61) : (0.28, 0.25, 0.37), 0.66)
+                case .blue: (natural, blend) = ((0.23, 0.49, 0.84), 0.43)
+                case .cyan: (natural, blend) = ((0.39, 0.74, 0.88), 0.48)
+                case .green: (natural, blend) = ((0.28, 0.60, 0.36), 0.38)
+                case .sand: (natural, blend) = ((0.68, 0.49, 0.29), 0.51)
+                case .gold: (natural, blend) = ((1.00, 0.79, 0.39), 0.48)
+                case .cream: (natural, blend) = ((0.92, 0.93, 0.89), 0.46)
+                case .violet, .rose: (natural, blend) = ((0.47, 0.45, 0.61), 0.66)
                 }
                 return NSColor(srgbRed: natural.0 * (1 - blend) + base.redComponent * blend,
                                green: natural.1 * (1 - blend) + base.greenComponent * blend,
@@ -131,15 +131,12 @@ enum ASCIIAnimations {
         }
     }
 
-    private static let darkPalettes = Dictionary(uniqueKeysWithValues: InterfaceAccent.allCases.map {
-        ($0, Palette(accent: $0, dark: true))
-    })
-    private static let lightPalettes = Dictionary(uniqueKeysWithValues: InterfaceAccent.allCases.map {
-        ($0, Palette(accent: $0, dark: false))
+    private static let palettes = Dictionary(uniqueKeysWithValues: InterfaceAccent.allCases.map {
+        ($0, Palette(accent: $0))
     })
 
-    private static func colors(for animation: ShieldAnimation, dark: Bool) -> [NSColor] {
-        let palette = (dark ? darkPalettes : lightPalettes)[AppPreferences.accent]!
+    private static func colors(for animation: ShieldAnimation) -> [NSColor] {
+        let palette = palettes[AppPreferences.accent]!
         switch animation {
         case .tunnel, .radioWaves, .starfield: return palette.monochrome
         case .jellyfish, .plasma: return palette.analogous

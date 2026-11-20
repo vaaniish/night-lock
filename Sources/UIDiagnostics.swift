@@ -235,75 +235,77 @@ enum UIDiagnostics {
 
     static func dashboardChecks() throws {
         defer {
-            AppPreferences.previewLanguage = nil; AppPreferences.previewTheme = nil
+            AppPreferences.previewLanguage = nil
             AppPreferences.previewAccent = nil
             AppPreferences.previewSetupCompleted = nil; AppPreferences.previewAccess = nil
         }
-        for (language, _) in AppPreferences.languages {
-            for (index, theme) in ["light", "dark", "system"].enumerated() {
-                AppPreferences.previewLanguage = language; AppPreferences.previewTheme = theme
-                let accent = InterfaceAccent.allCases[(index + (language.utf8.first.map(Int.init) ?? 0)) % InterfaceAccent.allCases.count]
-                AppPreferences.previewAccent = accent
-                AppPreferences.previewSetupCompleted = true; AppPreferences.previewAccess = true
-                AppPreferences.applyAppearance()
-                let controller = DashboardController()
-                let window = controller.makeWindow()
-                let content = window.contentView!
-                content.layoutSubtreeIfNeeded()
-                precondition(controller.setupSurface == nil, "Completed onboarding was shown again")
-                precondition(!window.styleMask.contains(.resizable))
-                precondition(window.minSize == window.maxSize)
-                precondition(controller.save.title == L10n.text("save"))
-                precondition(controller.testDuration.numberOfItems == 2)
-                precondition(controller.accentPicker.numberOfItems == InterfaceAccent.allCases.count)
-                precondition(controller.accentPicker.selectedItem?.representedObject as? String == accent.rawValue)
-                let frame = controller.save.convert(controller.save.bounds, to: content)
-                precondition(content.bounds.contains(frame), "Save button was clipped in \(language)/\(theme)")
-                let hit = content.hitTest(NSPoint(x: frame.midX, y: frame.midY))
-                precondition(hit === controller.save, "Save button cannot receive clicks")
-                let testFrame = controller.testButton.convert(controller.testButton.bounds, to: content)
-                precondition(content.bounds.contains(testFrame), "Test button was clipped")
-                precondition(content.hitTest(NSPoint(x: testFrame.midX, y: testFrame.midY)) === controller.testButton)
-                controller.dial.adjust(5)
-                precondition(controller.minute(controller.start) == controller.dial.start)
-                let draft = NightSchedule(startMinute: 1045, endMinute: 420, timeZone: "Asia/Tokyo")
-                controller.buildContent(window, selection: draft)
-                let actual = controller.currentSelection()
-                precondition(actual.startMinute == draft.startMinute && actual.endMinute == draft.endMinute && actual.timeZone == draft.timeZone)
-                window.contentView!.layoutSubtreeIfNeeded()
-                let dial = controller.dial
-                let origin = dial.convert(dial.point(draft.startMinute), to: nil)
-                let destination = dial.convert(dial.point(1080), to: nil)
-                let down = NSEvent.mouseEvent(with: .leftMouseDown, location: origin, modifierFlags: [], timestamp: 0,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-                let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: destination, modifierFlags: [], timestamp: 1,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
-                dial.mouseDown(with: down); dial.mouseDragged(with: drag)
-                precondition(controller.minute(controller.start) == 1080 && controller.minute(controller.end) == draft.endMinute,
-                             "Dragging a handle did not update the time field")
-                var config = Configuration(version: 2, targetUID: getuid(), startMinute: 1380, endMinute: 480,
-                    timeZone: "Etc/GMT-3", mode: "shield", testUntil: 600, generation: "compact-check")
-                config.testSleepEnabled = false
-                let agent = Agent(configuration: config)
-                let compact = ShieldWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
-                    styleMask: .borderless, backing: .buffered, defer: false)
-                agent.buildContent(compact)
-                let shield = compact.contentView!
-                shield.layoutSubtreeIfNeeded()
-                let shieldButtons = buttons(in: shield)
-                let frames = shieldButtons.map { $0.convert($0.bounds, to: shield) }
-                for (index, button) in shieldButtons.enumerated() {
-                    let frame = button.convert(button.bounds, to: shield)
-                    precondition(shield.bounds.contains(frame) && frame.width > 0 && frame.height > 0,
-                                 "Shield button was clipped in \(language)/\(theme)")
-                    precondition(!frames.dropFirst(index + 1).contains(where: { frame.intersects($0) }),
-                                 "Shield controls overlap in \(language)/\(theme)")
-                }
-                let extensionFrame = agent.extendButton!.convert(agent.extendButton!.bounds, to: shield)
-                let sleepFrame = agent.sleepButton!.convert(agent.sleepButton!.bounds, to: shield)
-                precondition(extensionFrame.minY > sleepFrame.maxY, "Sleep must be separate from the extension")
-                precondition(L10n.text("authenticatorHint") != "authenticatorHint")
+        NSApp.appearance = NSAppearance(named: .aqua)
+        AppPreferences.applyAppearance()
+        precondition(NSApp.appearance?.name == .darkAqua, "NightLock must use dark appearance even after Aqua")
+        for (index, locale) in AppPreferences.languages.enumerated() {
+            let language = locale.0
+            AppPreferences.previewLanguage = language
+            let accent = InterfaceAccent.allCases[index % InterfaceAccent.allCases.count]
+            AppPreferences.previewAccent = accent
+            AppPreferences.previewSetupCompleted = true; AppPreferences.previewAccess = true
+            AppPreferences.applyAppearance()
+            let controller = DashboardController()
+            let window = controller.makeWindow()
+            let content = window.contentView!
+            content.layoutSubtreeIfNeeded()
+            precondition(controller.setupSurface == nil, "Completed onboarding was shown again")
+            precondition(!window.styleMask.contains(.resizable))
+            precondition(window.minSize == window.maxSize)
+            precondition(controller.save.title == L10n.text("save"))
+            precondition(controller.testDuration.numberOfItems == 2)
+            precondition(controller.accentPicker.numberOfItems == InterfaceAccent.allCases.count)
+            precondition(controller.accentPicker.selectedItem?.representedObject as? String == accent.rawValue)
+            let frame = controller.save.convert(controller.save.bounds, to: content)
+            precondition(content.bounds.contains(frame), "Save button was clipped in \(language)")
+            let hit = content.hitTest(NSPoint(x: frame.midX, y: frame.midY))
+            precondition(hit === controller.save, "Save button cannot receive clicks")
+            let testFrame = controller.testButton.convert(controller.testButton.bounds, to: content)
+            precondition(content.bounds.contains(testFrame), "Test button was clipped")
+            precondition(content.hitTest(NSPoint(x: testFrame.midX, y: testFrame.midY)) === controller.testButton)
+            controller.dial.adjust(5)
+            precondition(controller.minute(controller.start) == controller.dial.start)
+            let draft = NightSchedule(startMinute: 1045, endMinute: 420, timeZone: "Asia/Tokyo")
+            controller.buildContent(window, selection: draft)
+            let actual = controller.currentSelection()
+            precondition(actual.startMinute == draft.startMinute && actual.endMinute == draft.endMinute && actual.timeZone == draft.timeZone)
+            window.contentView!.layoutSubtreeIfNeeded()
+            let dial = controller.dial
+            let origin = dial.convert(dial.point(draft.startMinute), to: nil)
+            let destination = dial.convert(dial.point(1080), to: nil)
+            let down = NSEvent.mouseEvent(with: .leftMouseDown, location: origin, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: destination, modifierFlags: [], timestamp: 1,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            dial.mouseDown(with: down); dial.mouseDragged(with: drag)
+            precondition(controller.minute(controller.start) == 1080 && controller.minute(controller.end) == draft.endMinute,
+                         "Dragging a handle did not update the time field")
+            var config = Configuration(version: 2, targetUID: getuid(), startMinute: 1380, endMinute: 480,
+                timeZone: "Etc/GMT-3", mode: "shield", testUntil: 600, generation: "compact-check")
+            config.testSleepEnabled = false
+            let agent = Agent(configuration: config)
+            let compact = ShieldWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
+                styleMask: .borderless, backing: .buffered, defer: false)
+            agent.buildContent(compact)
+            let shield = compact.contentView!
+            shield.layoutSubtreeIfNeeded()
+            let shieldButtons = buttons(in: shield)
+            let frames = shieldButtons.map { $0.convert($0.bounds, to: shield) }
+            for (index, button) in shieldButtons.enumerated() {
+                let frame = button.convert(button.bounds, to: shield)
+                precondition(shield.bounds.contains(frame) && frame.width > 0 && frame.height > 0,
+                             "Shield button was clipped in \(language)")
+                precondition(!frames.dropFirst(index + 1).contains(where: { frame.intersects($0) }),
+                             "Shield controls overlap in \(language)")
             }
+            let extensionFrame = agent.extendButton!.convert(agent.extendButton!.bounds, to: shield)
+            let sleepFrame = agent.sleepButton!.convert(agent.sleepButton!.bounds, to: shield)
+            precondition(extensionFrame.minY > sleepFrame.maxY, "Sleep must be separate from the extension")
+            precondition(L10n.text("authenticatorHint") != "authenticatorHint")
         }
         AppPreferences.previewSetupCompleted = true; AppPreferences.previewAccess = false
         let recovery = DashboardController(); let window = recovery.makeWindow()
@@ -314,6 +316,6 @@ enum UIDiagnostics {
         let fixed = recovery.currentSelection()
         try fixed.validate()
         precondition(recovery.zones.contains(fixed.timeZone), "Fixed UTC+03:00 must be selectable for save and test")
-        print("PASS: 11 languages × 3 themes, settings and compact shield layout")
+        print("PASS: dark-only settings across 11 languages and all accents, compact shield layout")
     }
 }

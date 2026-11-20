@@ -5,30 +5,15 @@ enum InterfaceAccent: String, CaseIterable {
 
     var labelKey: String { "accent-\(rawValue)" }
 
-    private var colors: (dark: NSColor, light: NSColor) {
-        func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> NSColor {
-            NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
-        }
-        switch self {
-        case .mint: return (rgb(0.62, 0.94, 0.78), rgb(0.08, 0.36, 0.26))
-        case .blue: return (rgb(0.60, 0.82, 1.00), rgb(0.10, 0.34, 0.59))
-        case .violet: return (rgb(0.79, 0.72, 1.00), rgb(0.35, 0.23, 0.58))
-        case .amber: return (rgb(1.00, 0.81, 0.49), rgb(0.50, 0.31, 0.08))
-        case .coral: return (rgb(1.00, 0.71, 0.68), rgb(0.55, 0.23, 0.24))
-        case .graphite: return (rgb(0.81, 0.86, 0.89), rgb(0.29, 0.34, 0.39))
-        }
-    }
-
     var color: NSColor { Self.palette[self]! }
-    func resolvedColor(dark: Bool) -> NSColor { dark ? colors.dark : colors.light }
-
-    private static let palette = Dictionary(uniqueKeysWithValues: allCases.map { accent in
-        let colors = accent.colors
-        let color = NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? colors.dark : colors.light
-        }
-        return (accent, color)
-    })
+    private static let palette: [InterfaceAccent: NSColor] = [
+        .mint: NSColor(srgbRed: 0.62, green: 0.94, blue: 0.78, alpha: 1),
+        .blue: NSColor(srgbRed: 0.60, green: 0.82, blue: 1, alpha: 1),
+        .violet: NSColor(srgbRed: 0.79, green: 0.72, blue: 1, alpha: 1),
+        .amber: NSColor(srgbRed: 1, green: 0.81, blue: 0.49, alpha: 1),
+        .coral: NSColor(srgbRed: 1, green: 0.71, blue: 0.68, alpha: 1),
+        .graphite: NSColor(srgbRed: 0.81, green: 0.86, blue: 0.89, alpha: 1)
+    ]
 }
 
 struct ScheduleRevision: Decodable {
@@ -41,7 +26,6 @@ struct ScheduleRevision: Decodable {
 
 enum AppPreferences {
     static var previewLanguage: String?
-    static var previewTheme: String?
     static var previewAccent: InterfaceAccent?
     static var previewSetupCompleted: Bool?
     static var previewAccess: Bool?
@@ -53,7 +37,6 @@ enum AppPreferences {
         ("pt", "Português"), ("id", "Bahasa Indonesia"), ("ur", "اردو")
     ]
     static var language: String { previewLanguage ?? UserDefaults.standard.string(forKey: "interfaceLanguage") ?? "ru" }
-    static var theme: String { previewTheme ?? UserDefaults.standard.string(forKey: "interfaceTheme") ?? "system" }
     static var accent: InterfaceAccent {
         if let previewAccent { return previewAccent }
         return UserDefaults.standard.string(forKey: "interfaceAccent").flatMap(InterfaceAccent.init(rawValue:)) ?? .mint
@@ -70,11 +53,7 @@ enum AppPreferences {
         DistributedNotificationCenter.default().postNotificationName(changed, object: nil, userInfo: nil, deliverImmediately: true)
     }
     static func applyAppearance() {
-        switch theme {
-        case "light": NSApp.appearance = NSAppearance(named: .aqua)
-        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
-        default: NSApp.appearance = nil
-        }
+        NSApp.appearance = NSAppearance(named: .darkAqua)
     }
 }
 

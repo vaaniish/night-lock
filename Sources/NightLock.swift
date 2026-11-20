@@ -678,7 +678,7 @@ struct NightLock {
         if args.first == "--render-dashboard", args.count >= 2 {
             let app = NSApplication.shared
             app.setActivationPolicy(.prohibited)
-            AppPreferences.previewTheme = args.count > 2 ? args[2] : "dark"
+            // Keep the former theme argument slot for existing preview commands.
             AppPreferences.previewLanguage = args.count > 3 ? args[3] : "ru"
             if args.count > 4 { AppPreferences.previewAccent = InterfaceAccent(rawValue: args[4]) }
             AppPreferences.applyAppearance()
@@ -703,7 +703,7 @@ struct NightLock {
             // no event tap is created, and no service or power command is invoked.
             let app = NSApplication.shared
             app.setActivationPolicy(.prohibited)
-            app.appearance = NSAppearance(named: args.count > 2 && args[2] == "light" ? .aqua : .darkAqua)
+            AppPreferences.applyAppearance()
             AppPreferences.previewLanguage = args.count > 3 ? args[3] : "ru"
             if args.count > 5 { AppPreferences.previewAccent = InterfaceAccent(rawValue: args[5]) }
             let config = Configuration(version: 2, targetUID: getuid(), startMinute: 1380,

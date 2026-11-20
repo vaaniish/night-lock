@@ -4,9 +4,7 @@ import ApplicationServices
 final class CanvasView: NSView {
     override var isOpaque: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
-        let dark = ShieldDesign.isDark(effectiveAppearance)
-        let background = dark ? NSColor(srgbRed: 0.078, green: 0.098, blue: 0.099, alpha: 1)
-                              : NSColor(srgbRed: 0.937, green: 0.949, blue: 0.935, alpha: 1)
+        let background = NSColor(srgbRed: 0.078, green: 0.098, blue: 0.099, alpha: 1)
         background.setFill()
         dirtyRect.fill()
     }
@@ -22,16 +20,10 @@ final class SurfaceView: NSView {
         updateSurface()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) unavailable") }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateSurface() }
     func updateSurface() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let dark = ShieldDesign.isDark(effectiveAppearance)
-            let surface = dark ? NSColor(srgbRed: 0.117, green: 0.145, blue: 0.141, alpha: 1)
-                               : NSColor(srgbRed: 0.995, green: 0.998, blue: 0.989, alpha: 1)
-            layer?.backgroundColor = surface.cgColor
-            layer?.borderColor = ShieldDesign.accent.withAlphaComponent(0.13).cgColor
-            layer?.borderWidth = 1
-        }
+        layer?.backgroundColor = NSColor(srgbRed: 0.117, green: 0.145, blue: 0.141, alpha: 1).cgColor
+        layer?.borderColor = ShieldDesign.accent.withAlphaComponent(0.13).cgColor
+        layer?.borderWidth = 1
     }
     func wrap(_ view: NSView) {
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -56,7 +48,6 @@ final class DashboardController: NSObject, NSApplicationDelegate {
     var end = NSDatePicker()
     var zone = NSComboBox()
     var language = NSPopUpButton()
-    var theme = NSPopUpButton()
     var accentPicker = NSPopUpButton()
     var testDuration = NSPopUpButton()
     var save = NSButton()
@@ -192,10 +183,6 @@ final class DashboardController: NSObject, NSApplicationDelegate {
         for (_, name) in AppPreferences.languages { language.addItem(withTitle: name) }
         language.selectItem(at: AppPreferences.languages.firstIndex { $0.0 == AppPreferences.language } ?? 0)
         language.target = self; language.action = #selector(changeLanguage)
-        theme = NSPopUpButton()
-        theme.addItems(withTitles: [L10n.text("system"), L10n.text("light"), L10n.text("dark")])
-        theme.selectItem(at: ["system", "light", "dark"].firstIndex(of: AppPreferences.theme) ?? 0)
-        theme.target = self; theme.action = #selector(changeTheme)
         accentPicker = NSPopUpButton()
         for accent in InterfaceAccent.allCases {
             accentPicker.addItem(withTitle: L10n.text(accent.labelKey))
@@ -204,19 +191,19 @@ final class DashboardController: NSObject, NSApplicationDelegate {
         accentPicker.selectItem(at: InterfaceAccent.allCases.firstIndex(of: AppPreferences.accent) ?? 0)
         accentPicker.target = self
         accentPicker.action = #selector(changeAccent)
-        for picker in [language, theme, accentPicker] { picker.controlSize = .large; size(picker, width: 234, height: 32) }
+        for picker in [language, accentPicker] { picker.controlSize = .large; size(picker, width: 234, height: 32) }
         testDuration = NSPopUpButton()
         testDuration.addItems(withTitles: [L10n.text("testShort"), L10n.text("testLong")])
         testDuration.selectItem(at: UserDefaults.standard.integer(forKey: "testDuration") == 600 ? 1 : 0)
         testDuration.target = self; testDuration.action = #selector(changeTestDuration)
         testDuration.isEnabled = !busy; testDuration.controlSize = .large
         size(testDuration, width: 234, height: 32)
-        let preferences = column([label("appearance", size: 19, weight: .semibold), theme,
+        let preferences = column([label("appearance", size: 19, weight: .semibold),
                                   label("accent", secondary: true), accentPicker,
                                   label("language", secondary: true), language], spacing: 13)
         let preferencesCard = SurfaceView()
         preferencesCard.wrap(preferences)
-        size(preferencesCard, width: 282, height: 262)
+        size(preferencesCard, width: 282, height: 217)
 
         let startTest = NightActionButton(title: L10n.text("testNow"), target: self, action: #selector(testClicked))
         startTest.isBordered = false; startTest.isEnabled = !busy
@@ -332,11 +319,6 @@ final class DashboardController: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(AppPreferences.languages[language.indexOfSelectedItem].0, forKey: "interfaceLanguage")
         AppPreferences.broadcast()
         rebuild()
-    }
-    @objc func changeTheme() {
-        UserDefaults.standard.set(["system", "light", "dark"][theme.indexOfSelectedItem], forKey: "interfaceTheme")
-        AppPreferences.broadcast()
-        AppPreferences.applyAppearance()
     }
     @objc func changeAccent() {
         guard let value = accentPicker.selectedItem?.representedObject as? String else { return }

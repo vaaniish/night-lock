@@ -4,10 +4,6 @@ import CoreText
 enum ShieldDesign {
     static var accent: NSColor { AppPreferences.accent.color }
 
-    static func isDark(_ appearance: NSAppearance) -> Bool {
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    }
-
     static func remaining(until deadline: Double?, now: Double) -> String {
         guard let deadline, deadline.isFinite, now.isFinite else { return "––:––:––" }
         let seconds = Int(min(ceil(max(0, deadline - now)), 359_999))
@@ -40,7 +36,6 @@ final class NightActionButton: NSButton {
     override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
 
     override func draw(_ dirtyRect: NSRect) {
-        let dark = ShieldDesign.isDark(effectiveAppearance)
         let active = isEnabled && (hovered || isHighlighted)
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let outline = NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9)
@@ -54,7 +49,7 @@ final class NightActionButton: NSButton {
             outline.stroke()
         }
         let foreground = emphasized && isEnabled
-            ? (dark ? NSColor(srgbRed: 0.04, green: 0.12, blue: 0.09, alpha: 1) : .white)
+            ? NSColor(srgbRed: 0.04, green: 0.12, blue: 0.09, alpha: 1)
             : (isEnabled ? NSColor.labelColor : NSColor.disabledControlTextColor)
         let attributes: [NSAttributedString.Key: Any] = [.font: titleFont, .foregroundColor: foreground]
         let text = title as NSString
@@ -81,14 +76,11 @@ final class ShieldBackdrop: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func draw(_ dirtyRect: NSRect) {
-        let dark = ShieldDesign.isDark(effectiveAppearance)
-        let accent = AppPreferences.accent.resolvedColor(dark: dark)
-        let edgeBase = dark ? NSColor(srgbRed: 0.042, green: 0.052, blue: 0.062, alpha: 1)
-                            : NSColor(srgbRed: 0.948, green: 0.951, blue: 0.956, alpha: 1)
-        let centerBase = dark ? NSColor(srgbRed: 0.073, green: 0.086, blue: 0.099, alpha: 1)
-                              : NSColor(srgbRed: 0.988, green: 0.989, blue: 0.992, alpha: 1)
-        let edge = edgeBase.blended(withFraction: dark ? 0.022 : 0.025, of: accent) ?? edgeBase
-        let center = centerBase.blended(withFraction: dark ? 0.075 : 0.015, of: accent) ?? centerBase
+        let accent = ShieldDesign.accent
+        let edgeBase = NSColor(srgbRed: 0.042, green: 0.052, blue: 0.062, alpha: 1)
+        let centerBase = NSColor(srgbRed: 0.073, green: 0.086, blue: 0.099, alpha: 1)
+        let edge = edgeBase.blended(withFraction: 0.022, of: accent) ?? edgeBase
+        let center = centerBase.blended(withFraction: 0.075, of: accent) ?? centerBase
         edge.setFill()
         dirtyRect.fill()
         NSGradient(starting: center, ending: edge)?.draw(fromCenter: NSPoint(x: bounds.midX, y: bounds.midY),
@@ -210,9 +202,8 @@ final class ASCIITunnelView: NSView {
         guard bounds.width > 0, bounds.height > 0,
               let context = NSGraphicsContext.current?.cgContext else { return }
         let elapsed = previewTime ?? (window?.isVisible == true ? ProcessInfo.processInfo.systemUptime - birth : 0)
-        let dark = ShieldDesign.isDark(effectiveAppearance)
         if animation != .tunnel {
-            ASCIIAnimations.draw(animation, elapsed: elapsed, in: bounds, dark: dark, context: context)
+            ASCIIAnimations.draw(animation, elapsed: elapsed, in: bounds, context: context)
             return
         }
         let cycle = elapsed.truncatingRemainder(dividingBy: Self.loopDuration) / Self.loopDuration
@@ -221,7 +212,7 @@ final class ASCIITunnelView: NSView {
         let radiusY = bounds.height * 0.57
         let quietWidth = min(bounds.width * 0.42, 305)
         let quietHeight = min(bounds.height * 0.42, 290)
-        let opacity = dark ? 0.64 : 0.48
+        let opacity = 0.64
         let bands = 24
         var batches = Array(repeating: GlyphBatch(), count: Self.layers.count * bands)
         let textScale = min(1.65, max(0.68, min(bounds.width, bounds.height) / 800))
