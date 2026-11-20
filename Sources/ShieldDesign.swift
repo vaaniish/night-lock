@@ -116,12 +116,16 @@ final class ASCIITunnelView: NSView {
 
     private static let loopDuration: TimeInterval = 18
     private static let frameInterval: TimeInterval = 1.0 / 24
+    private static let quadrants: [CGVector] = [
+        CGVector(dx: 1, dy: 1), CGVector(dx: -1, dy: 1),
+        CGVector(dx: 1, dy: -1), CGVector(dx: -1, dy: -1)
+    ]
     private static let layers: [Layer] = [
-        makeLayer(size: 8, ringCount: 9, marksPerRing: 225, seed: 27,
+        makeLayer(size: 8, ringCount: 9, marksPerQuadrant: 56, seed: 27,
                   travel: 0.49, offset: 0.05, intensity: 0.49, characters: "....:::++*"),
-        makeLayer(size: 11, ringCount: 8, marksPerRing: 180, seed: 73,
+        makeLayer(size: 11, ringCount: 8, marksPerQuadrant: 45, seed: 73,
                   travel: 0.58, offset: 0.02, intensity: 0.65, characters: "..::+**=/#@"),
-        makeLayer(size: 17, ringCount: 7, marksPerRing: 130, seed: 121,
+        makeLayer(size: 17, ringCount: 7, marksPerQuadrant: 33, seed: 121,
                   travel: 0.65, offset: 0.08, intensity: 1, characters: "#++**=:/@@")
     ]
     private let birth = ProcessInfo.processInfo.systemUptime
@@ -152,23 +156,23 @@ final class ASCIITunnelView: NSView {
         return mixed ^ (mixed >> 13)
     }
 
-    private static func makeLayer(size: CGFloat, ringCount: Int, marksPerRing: Int, seed: UInt32,
+    private static func makeLayer(size: CGFloat, ringCount: Int, marksPerQuadrant: Int, seed: UInt32,
                                   travel: Double, offset: Double, intensity: Double, characters: String) -> Layer {
         let font = CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
         let codes = Array((characters + ".:").utf16)
         var glyphs = Array(repeating: CGGlyph(), count: codes.count)
         CTFontGetGlyphsForCharacters(font, codes, &glyphs, codes.count)
         let characterCount = codes.count - 2
-        let spacing = 2 * Double.pi / Double(marksPerRing)
+        let spacing = Double.pi / (2 * Double(marksPerQuadrant))
         let rings: [[Mark]] = (0..<ringCount).map { ring in
-            (0..<marksPerRing).map { index in
-                let sample = hash((UInt32(ring * marksPerRing + index + 1) &* 2_654_435_761) ^ seed)
+            (0..<marksPerQuadrant).map { index in
+                let sample = hash((UInt32(ring * marksPerQuadrant + index + 1) &* 2_654_435_761) ^ seed)
                 let jitter = Double(sample & 255) / 255 - 0.5
                 let spread = Double((sample >> 8) & 255) / 255 - 0.5
-                let angle = (Double(index) + jitter) * spacing
-                let contour = 1 + 0.025 * cos(3 * angle) + 0.012 * sin(5 * angle)
+                let angle = (Double(index) + 0.5 + jitter) * spacing
+                let contour = 1 + 0.025 * cos(4 * angle) + 0.012 * cos(8 * angle)
                 let radius = contour + spread * 0.065
-                let arc = 0.66 + 0.34 * cos(5 * angle + Double(ring))
+                let arc = 0.66 + 0.34 * cos(6 * angle) * cos(Double(ring))
                 let variation = Double(sample >> 24) / 255
                 let mark = Int((sample >> 16) % UInt32(characterCount))
                 let fragment = characterCount + Int(sample & 1)
@@ -191,10 +195,9 @@ final class ASCIITunnelView: NSView {
               let context = NSGraphicsContext.current?.cgContext else { return }
         let elapsed = previewTime ?? (window?.isVisible == true ? ProcessInfo.processInfo.systemUptime - birth : 0)
         let cycle = elapsed.truncatingRemainder(dividingBy: Self.loopDuration) / Self.loopDuration
-        let scale = min(bounds.width, bounds.height)
-        let center = CGPoint(x: bounds.midX + scale * 0.045, y: bounds.midY + scale * 0.055)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
         let radiusX = bounds.width * 0.57
-        let radiusY = min(bounds.height * 0.64, radiusX * 0.73)
+        let radiusY = bounds.height * 0.57
         let quietWidth = min(bounds.width * 0.42, 305)
         let quietHeight = min(bounds.height * 0.42, 290)
         let opacity = ShieldDesign.isDark(effectiveAppearance) ? 0.64 : 0.48
@@ -217,14 +220,18 @@ final class ASCIITunnelView: NSView {
                 for mark in ring {
                     let breakup = Self.smooth(mark.breakupAt, mark.breakupAt + 0.21, progress)
                     let distance = shrink + breakup * mark.drift
-                    let x = center.x + mark.direction.dx * radiusX * distance
-                    let y = center.y + mark.direction.dy * radiusY * distance
-                    let edge = min(x - bounds.minX, bounds.maxX - x, y - bounds.minY, bounds.maxY - y)
-                    let quiet = hypot((x - bounds.midX) / quietWidth, (y - bounds.midY) / quietHeight)
+                    let dx = mark.direction.dx * radiusX * distance
+                    let dy = mark.direction.dy * radiusY * distance
+                    let edge = min(bounds.width / 2 - dx, bounds.height / 2 - dy)
+                    let quiet = hypot(dx / quietWidth, dy / quietHeight)
                     let mask = Self.smooth(0.88, 1.33, quiet) * Self.smooth(4, 52, edge)
                     let light = mark.strength * layer.intensity * fade * mask
-                    add(mark.glyph, x: x, y: y, light: light * (1 - breakup), layer: layerIndex)
-                    add(mark.fragment, x: x, y: y, light: light * breakup * 0.68, layer: 0)
+                    for quadrant in Self.quadrants {
+                        let x = center.x + quadrant.dx * dx
+                        let y = center.y + quadrant.dy * dy
+                        add(mark.glyph, x: x, y: y, light: light * (1 - breakup), layer: layerIndex)
+                        add(mark.fragment, x: x, y: y, light: light * breakup * 0.68, layer: 0)
+                    }
                 }
             }
         }
