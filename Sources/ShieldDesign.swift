@@ -186,14 +186,15 @@ final class ASCIITunnelView: NSView {
         updateGrid()
         let elapsed = previewTime ?? (window?.isVisible == true ? ProcessInfo.processInfo.systemUptime - birth : 0)
         let phase = 2 * .pi * elapsed.truncatingRemainder(dividingBy: Self.loopDuration) / Self.loopDuration
-        let opacity = ShieldDesign.isDark(effectiveAppearance) ? 0.32 : 0.25
+        let radialPhase = 3 * phase + 0.2 * sin(phase)
+        let opacity = ShieldDesign.isDark(effectiveAppearance) ? 0.46 : 0.35
         let bands = 28
         var glyphGroups = Array(repeating: [CGGlyph](), count: bands + 1)
         var positionGroups = Array(repeating: [CGPoint](), count: bands + 1)
         for cell in cells {
             // Advance the light across stationary glyphs without turning the pattern.
-            let wave = (1 + cos(cell.phase + phase)) * 0.5
-            let light = cell.strength * (0.20 + 0.80 * wave * wave)
+            let wave = (1 + cos(cell.phase + radialPhase)) * 0.5
+            let light = cell.strength * (0.13 + 0.87 * wave * wave)
             let band = min(bands, Int(light * Double(bands)))
             guard band > 0 else { continue }
             glyphGroups[band].append(cell.glyph)
