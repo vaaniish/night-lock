@@ -429,7 +429,7 @@ class ScheduleActivationTests(unittest.TestCase):
         self.stack.enter_context(mock.patch.object(core, 'read_secure', side_effect=lambda path, private=False:
             secure_read(path, private=private, owner=os.geteuid())))
         self.stack.enter_context(mock.patch.object(manage, 'require_root'))
-        self.stack.enter_context(mock.patch.object(manage.time, 'time', return_value=self.now))
+        self.clock = self.stack.enter_context(mock.patch.object(manage.time, 'time', return_value=self.now))
         self.stack.enter_context(mock.patch.object(runtime, 'boot_session_id', return_value='boot-A'))
         self.loaded = self.stack.enter_context(mock.patch.object(manage, 'loaded', return_value=False))
         self.probe = self.stack.enter_context(mock.patch.object(manage, 'probe', return_value=True))
@@ -437,17 +437,25 @@ class ScheduleActivationTests(unittest.TestCase):
         self.stack.enter_context(mock.patch.object(manage, 'write_plist'))
         self.stack.enter_context(mock.patch.object(manage, 'wait_job'))
 
-    def run_schedule(self, activate=True):
-        arguments = ['manage.py', 'schedule', '--start-minute', '780', '--end-minute', '1140',
-                     '--time-zone', 'Europe/Moscow', '--target-uid', '501']
-        if activate:
-            arguments.append('--activate')
-        with mock.patch.object(manage.sys, 'argv', arguments), redirect_stdout(io.StringIO()) as output:
+    def run_command(self, *arguments):
+        with mock.patch.object(manage.sys, 'argv', ['manage.py', *arguments]), redirect_stdout(io.StringIO()) as output:
             manage.main()
         return json.loads(output.getvalue())
 
+    def run_schedule(self, arm=True, start=780, end=1140, zone='Europe/Moscow'):
+        arguments = ['schedule', '--start-minute', str(start), '--end-minute', str(end),
+                     '--time-zone', zone, '--target-uid', '501']
+        return self.run_command(*arguments, *(['--arm'] if arm else []))
+
+    def start_now(self):
+        return self.run_command('start-now', '--target-uid', '501')
+
+    def policy(self):
+        config, state = map(lambda path: json.loads(path.read_text()), (self.config_file, self.state_file))
+        return core.Policy(config, state=state)
+
     def test_schedule_save_updates_config_without_starting_protection(self):
-        result = self.run_schedule(activate=False)
+        result = self.run_schedule(arm=False)
         self.assertEqual(result, dict(ok=True, startMinute=780, endMinute=1140, timeZone='Europe/Moscow',
             effectiveAt=self.now, protection='paused'))
         config = json.loads(self.config_file.read_text())
@@ -457,15 +465,64 @@ class ScheduleActivationTests(unittest.TestCase):
         self.probe.assert_not_called()
         self.launchd.assert_not_called()
 
-    def test_schedule_activate_starts_unpaired_and_enforces_current_interval(self):
+    def test_schedule_arms_unpaired_for_future_occurrences_and_defers_current_one(self):
         self.assertFalse((self.state_file.parent / 'secret.json').exists())
         result = self.run_schedule()
         self.assertEqual(result, dict(ok=True, startMinute=780, endMinute=1140, timeZone='Europe/Moscow',
             effectiveAt=self.now, protection='production'))
-        config, state = map(lambda path: json.loads(path.read_text()), (self.config_file, self.state_file))
-        self.assertNotEqual(config['generation'], self.initial['generation'])
-        self.assertTrue(core.Policy(config, state=state).blocked(self.now))
+        policy = self.policy()
+        self.assertNotEqual(policy.config['generation'], self.initial['generation'])
+        self.assertFalse(policy.blocked(self.now))
+        self.assertTrue(policy.blocked(self.now + 86400))
         self.probe.assert_called_once_with(501)
+
+    def test_now_uses_the_saved_overnight_iana_timetable(self):
+        self.clock.return_value = datetime.fromisoformat('2026-11-19T05:00:00+09:00').timestamp()
+        self.run_schedule(arm=False, start=1320, end=420, zone='Asia/Tokyo')
+        self.assertTrue(self.start_now()['ok'])
+        self.assertTrue(self.policy().blocked(self.clock.return_value))
+        self.assertEqual(self.policy().config['timeZone'], 'Asia/Tokyo')
+
+    def test_start_now_requires_an_explicitly_saved_timetable(self):
+        self.clock.return_value = datetime.fromisoformat('2026-11-19T02:00:00+03:00').timestamp()
+        with self.assertRaises(ValueError):
+            self.start_now()
+        self.assertTrue(self.policy().state['paused'])
+        self.probe.assert_not_called()
+        self.launchd.assert_not_called()
+
+    def test_schedule_arms_outside_the_selected_interval(self):
+        self.clock.return_value = self.now - 600
+        self.assertTrue(self.run_schedule()['ok'])
+        with self.assertRaises(ValueError):
+            self.start_now()
+        self.assertFalse(self.policy().blocked(self.clock.return_value))
+        self.assertTrue(self.policy().blocked(self.now))
+        self.probe.assert_called_once_with(501)
+
+    def test_permission_check_finishing_inside_the_window_defers_that_window(self):
+        self.clock.return_value = self.now - 600
+
+        def allow(_):
+            self.clock.return_value = self.now
+            return True
+
+        self.probe.side_effect = allow
+        self.run_schedule()
+        self.assertFalse(self.policy().blocked(self.now))
+
+    def test_start_now_rechecks_saved_window_after_permission_check(self):
+        self.run_schedule(arm=False)
+
+        def allow(_):
+            self.clock.return_value = self.now + 7 * 3600
+            return True
+
+        self.probe.side_effect = allow
+        with self.assertRaises(ValueError):
+            self.start_now()
+        self.assertTrue(self.policy().state['paused'])
+        self.launchd.assert_not_called()
 
     def test_already_running_production_applies_schedule_without_reactivation(self):
         self.loaded.return_value = True
@@ -473,15 +530,32 @@ class ScheduleActivationTests(unittest.TestCase):
         core.atomic_json(self.config_file, armed, 0o644)
         core.atomic_json(self.state_file, dict(core.default_state(), paused=False, lastCounter=43))
         runtime.public_state(armed, False)
+        controller = runtime.Controller(self.policy())
         result = self.run_schedule()
         self.assertEqual(result['protection'], 'production')
-        config = json.loads(self.config_file.read_text())
-        state = json.loads(self.state_file.read_text())
-        self.assertEqual(config['generation'], 'existing')
-        self.assertEqual(state['lastCounter'], 43)
-        self.assertTrue(core.Policy(config, state=state).blocked(self.now))
+        controller.reload_config(1)
+        self.assertFalse(controller.policy.blocked(self.now))
+        self.assertTrue(self.start_now()['ok'])
+        controller.reload_config(2)
+        self.assertTrue(controller.policy.blocked(self.now))
+        self.assertEqual(self.policy().config['generation'], 'existing')
+        self.assertEqual(self.policy().state['lastCounter'], 43)
         self.probe.assert_not_called()
         self.launchd.assert_not_called()
+
+    def test_start_now_rejects_the_retained_interval_outside_saved_timetable(self):
+        self.loaded.return_value = True
+        self.clock.return_value = datetime.fromisoformat('2026-11-19T02:00:00+03:00').timestamp()
+        armed = dict(self.initial, generation='existing')
+        core.atomic_json(self.config_file, armed, 0o644)
+        core.atomic_json(self.state_file, dict(core.default_state(), paused=False))
+        runtime.public_state(armed, False)
+        self.run_schedule()
+        before = self.config_file.read_bytes()
+        with self.assertRaises(ValueError):
+            self.start_now()
+        self.assertEqual(self.config_file.read_bytes(), before)
+        self.assertTrue(self.policy().blocked(self.clock.return_value))
 
     def test_running_test_rejects_activation_without_editing(self):
         self.loaded.return_value = True

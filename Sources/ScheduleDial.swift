@@ -12,15 +12,45 @@ final class ScheduleDial: NSView {
     var totalShift = 0
     private var hoverArea: NSTrackingArea?
     private var hoveredHandle: CircularTime.Handle?
+    private var showsKeyboardFocus = false
+
     override var acceptsFirstResponder: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: 263, height: 263) }
     var center: NSPoint { NSPoint(x: bounds.midX, y: bounds.midY) }
     var radius: CGFloat { min(bounds.width, bounds.height)/2 - 24 }
-    func point(_ minute: Int) -> NSPoint {
-        let angle = Double(minute)/1440 * 2 * Double.pi
-        return NSPoint(x: center.x + sin(angle)*radius, y: center.y + cos(angle)*radius)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        focusRingType = .none
     }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        focusRingType = .none
+    }
+
+    func point(_ minute: Int) -> NSPoint { point(minute, at: radius) }
+
+    private func point(_ minute: Int, at distance: CGFloat) -> NSPoint {
+        let angle = CGFloat(minute) / 1440 * 2 * .pi
+        return NSPoint(x: center.x + sin(angle) * distance, y: center.y + cos(angle) * distance)
+    }
+
     func distance(_ a: NSPoint, _ b: NSPoint) -> CGFloat { hypot(a.x-b.x, a.y-b.y) }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        showsKeyboardFocus = true
+        needsDisplay = true
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        showsKeyboardFocus = false
+        needsDisplay = true
+        return true
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -41,64 +71,91 @@ final class ScheduleDial: NSView {
     }
     override func mouseExited(with event: NSEvent) { hoveredHandle = nil; needsDisplay = true }
     override func draw(_ dirtyRect: NSRect) {
-        let circle = NSBezierPath(ovalIn: NSRect(x: center.x-radius, y: center.y-radius, width: radius*2, height: radius*2))
-        circle.lineWidth = 18; NSColor.quaternaryLabelColor.setStroke(); circle.stroke()
-        let arc = NSBezierPath(); arc.lineWidth = 18; arc.lineCapStyle = .round
-        let a = 90-CGFloat(start)/1440*360
-        arc.appendArc(withCenter: center, radius: radius, startAngle: a,
-            endAngle: a-CGFloat(CircularTime.wrap(end-start))/1440*360, clockwise: true)
-        ShieldDesign.accent.setStroke(); arc.stroke()
+        let accent = ShieldDesign.accent
+        let ringBounds = bounds.insetBy(dx: bounds.width / 2 - radius, dy: bounds.height / 2 - radius)
+        let circle = NSBezierPath(ovalIn: ringBounds)
+        circle.lineWidth = 10
+        NSColor.quaternaryLabelColor.setStroke()
+        circle.stroke()
+
+        let arc = NSBezierPath()
+        arc.lineWidth = circle.lineWidth
+        arc.lineCapStyle = .round
+        let startAngle = 90 - CGFloat(start) / 1440 * 360
+        let sweep = CGFloat(CircularTime.wrap(end - start)) / 1440 * 360
+        arc.appendArc(withCenter: center, radius: radius, startAngle: startAngle,
+                      endAngle: startAngle - sweep, clockwise: true)
+        accent.setStroke()
+        arc.stroke()
+
         let ticks = NSBezierPath()
         ticks.lineWidth = 1
-        for minute in stride(from: 0, to: 1440, by: 30) where !minute.isMultiple(of: 360) {
-            let angle = Double(minute) / 1440 * 2 * .pi
-            let inner = radius + 13
-            let outer = inner + (minute.isMultiple(of: 60) ? 6 : 3)
-            ticks.move(to: NSPoint(x: center.x + sin(angle) * inner, y: center.y + cos(angle) * inner))
-            ticks.line(to: NSPoint(x: center.x + sin(angle) * outer, y: center.y + cos(angle) * outer))
+        for minute in stride(from: 0, to: 1440, by: 30) {
+            let inner = radius + 15
+            let outer = radius + (minute.isMultiple(of: 120) ? 21 : 17)
+            ticks.move(to: point(minute, at: inner))
+            ticks.line(to: point(minute, at: outer))
         }
-        NSColor.tertiaryLabelColor.setStroke(); ticks.stroke()
-        for hour in [0, 6, 12, 18] {
-            let p = point(hour*60)
-            let scale = (radius+18)/radius
+        NSColor.tertiaryLabelColor.setStroke()
+        ticks.stroke()
+
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        for hour in stride(from: 0, to: 24, by: 2) {
+            let position = point(hour * 60, at: radius - 24)
             let text = String(format: "%02d", hour) as NSString
-            let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor]
+            let color = hour.isMultiple(of: 6) ? NSColor.labelColor : NSColor.secondaryLabelColor
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
             let size = text.size(withAttributes: attributes)
-            text.draw(at: NSPoint(x: center.x+(p.x-center.x)*scale-size.width/2,
-                                  y: center.y+(p.y-center.y)*scale-size.height/2), withAttributes: attributes)
+            text.draw(at: NSPoint(x: position.x - size.width / 2, y: position.y - size.height / 2),
+                      withAttributes: attributes)
         }
-        let marks: [(Int, String, CircularTime.Handle)] = [(start, "moon.fill", .start), (end, "sun.max.fill", .end)]
-        for (minute, symbol, handle) in marks {
-            let p = point(minute)
-            if hoveredHandle == handle || tracking == handle {
-                ShieldDesign.accent.withAlphaComponent(0.20).setFill()
-                NSBezierPath(ovalIn: NSRect(x: p.x-18, y: p.y-18, width: 36, height: 36)).fill()
-            }
-            NSColor.windowBackgroundColor.setFill()
-            NSBezierPath(ovalIn: NSRect(x: p.x-15, y: p.y-15, width: 30, height: 30)).fill()
-            NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [ShieldDesign.accent]))?
-                .draw(in: NSRect(x: p.x-8, y: p.y-8, width: 16, height: 16))
-        }
-        let duration = CircularTime.wrap(end-start)
-        let value = L10n.clock(duration) as NSString
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 32, weight: .semibold), .foregroundColor: NSColor.labelColor]
-        let textSize = value.size(withAttributes: attributes)
-        value.draw(at: NSPoint(x: center.x-textSize.width/2, y: center.y-9), withAttributes: attributes)
-        let caption = L10n.text("duration") as NSString
-        let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor]
-        let size = caption.size(withAttributes: small)
-        caption.draw(at: NSPoint(x: center.x-size.width/2, y: center.y+22), withAttributes: small)
-        if window?.firstResponder === self {
-            NSColor.keyboardFocusIndicatorColor.setStroke()
-            let focus = NSBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2)); focus.lineWidth = 2; focus.stroke()
+
+        drawSymbol("moon.fill", at: point(0, at: radius - 45), size: 13, color: accent)
+        drawSymbol("sun.max.fill", at: point(720, at: radius - 45), size: 13, color: .labelColor)
+        drawHandle(.start, at: point(start), accent: accent)
+        drawHandle(.end, at: point(end), accent: accent)
+    }
+
+    private func drawHandle(_ handle: CircularTime.Handle, at position: NSPoint, accent: NSColor) {
+        let rect = NSRect(x: position.x - 12, y: position.y - 12, width: 24, height: 24)
+        let marker = NSBezierPath(ovalIn: rect)
+        let isStart = handle == .start
+        let isActive = allowsEditing && (hoveredHandle == handle || tracking == handle)
+        let isFocused = allowsEditing && showsKeyboardFocus && selected == handle && window?.firstResponder === self
+        let dark = NSColor(srgbRed: 0.05, green: 0.095, blue: 0.082, alpha: 1)
+        let fill = isStart || isActive ? accent : dark
+        fill.setFill()
+        marker.fill()
+        accent.setStroke()
+        marker.lineWidth = 1.5
+        marker.stroke()
+        drawSymbol(isStart ? "lock.fill" : "lock.open.fill", at: position, size: 11,
+                   color: isStart || isActive ? dark : accent)
+
+        if isFocused {
+            let outline = NSBezierPath(ovalIn: rect.insetBy(dx: -3, dy: -3))
+            outline.lineWidth = 1.5
+            NSColor.labelColor.setStroke()
+            outline.stroke()
         }
     }
+
+    private func drawSymbol(_ name: String, at position: NSPoint, size: CGFloat, color: NSColor) {
+        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .semibold)
+            .applying(.init(paletteColors: [color]))
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration) else { return }
+        image.draw(at: NSPoint(x: position.x - image.size.width / 2, y: position.y - image.size.height / 2),
+                   from: .zero, operation: .sourceOver, fraction: 1)
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard allowsEditing else { return }
         let location = convert(event.locationInWindow, from: nil)
         guard abs(distance(location, center)-radius) <= 24 else { return }
         window?.makeFirstResponder(self)
+        showsKeyboardFocus = false
+        needsDisplay = true
         if distance(location, point(start)) <= 24 { tracking = .start; selected = .start }
         else if distance(location, point(end)) <= 24 { tracking = .end; selected = .end }
         else {
@@ -122,6 +179,7 @@ final class ScheduleDial: NSView {
     }
     override func keyDown(with event: NSEvent) {
         guard allowsEditing else { return }
+        showsKeyboardFocus = true
         let step = event.modifierFlags.contains(.option) ? 1 : 5
         switch event.keyCode {
         case 123, 125: adjust(-step)

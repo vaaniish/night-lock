@@ -15,19 +15,21 @@ class SchedulePlanTests(unittest.TestCase):
         self.config = dict(core.default_config(501), scheduleConfigured=True)
         self.now = stamp('2026-11-18T23:30:00+03:00')
 
-    def test_immediate_save_uses_the_already_started_daytime_interval(self):
+    def test_save_defers_the_current_daytime_interval_until_the_next_occurrence(self):
         now = stamp('2026-11-18T13:01:00+03:00')
         value, selected = plan.edit(self.config, False, 780, 1140, 'Europe/Moscow', now)
         self.assertEqual(selected['effectiveAt'], now)
         self.assertEqual(plan.effective(value, now)['startMinute'], 780)
         policy = core.Policy(value, state=dict(core.default_state(), paused=False))
-        self.assertTrue(policy.blocked(now))
+        self.assertFalse(policy.blocked(now))
         self.assertFalse(policy.blocked(stamp('2026-11-18T19:00:00+03:00')))
+        self.assertTrue(policy.blocked(stamp('2026-11-19T13:00:00+03:00')))
 
     def test_immediate_save_during_overnight_interval_uses_previous_local_date(self):
         now = stamp('2026-11-19T05:00:00+09:00')
         value, _ = plan.edit(self.config, True, 1320, 420, 'Asia/Tokyo', now)
-        period = plan.current_period(value, now)
+        self.assertIsNone(plan.current_period(value, now))
+        period = plan.current_period(plan.start_current(value, now), now)
         self.assertEqual(period[:2], [stamp('2026-11-18T22:00:00+09:00'), stamp('2026-11-19T07:00:00+09:00')])
 
     def test_current_overnight_interval_cannot_be_shortened(self):
@@ -37,7 +39,7 @@ class SchedulePlanTests(unittest.TestCase):
         self.assertIsNone(plan.current_period(value, stamp('2026-11-19T08:00:00+03:00')))
         self.assertIsNotNone(plan.current_period(value, stamp('2026-11-19T22:00:00+03:00')))
 
-    def test_overlapping_new_period_is_merged_and_extension_not_restored(self):
+    def test_overlapping_new_period_preserves_enforced_end_until_start_now(self):
         saved = dict(self.config, startMinute=780, endMinute=900)
         now = stamp('2026-11-18T13:01:00+03:00')
         original = core.Policy(saved, state=dict(core.default_state(), paused=False))
@@ -45,9 +47,13 @@ class SchedulePlanTests(unittest.TestCase):
         value, _ = plan.edit(saved, False, 720, 1140, 'Europe/Moscow', now)
         restarted = core.Policy(json.loads(json.dumps(value)), state=original.state)
         after = stamp('2026-11-18T17:00:00+03:00')
-        self.assertTrue(restarted.blocked(after))
-        self.assertFalse(restarted.extend(after)['ok'])
-        self.assertEqual(plan.current_period(value, after)[1], stamp('2026-11-18T19:00:00+03:00'))
+        self.assertEqual(restarted.status(now)['periodEnd'], stamp('2026-11-18T15:00:00+03:00'))
+        self.assertFalse(restarted.status(now)['extensionAvailable'])
+        self.assertFalse(restarted.blocked(after))
+        started = core.Policy(plan.start_current(value, after), state=original.state)
+        self.assertTrue(started.blocked(after))
+        self.assertFalse(started.extend(after)['ok'])
+        self.assertEqual(started.status(after)['periodEnd'], stamp('2026-11-18T19:00:00+03:00'))
 
     def test_edit_cancels_legacy_future_revision(self):
         pending = dict(startMinute=1200, endMinute=400, timeZone='UTC', effectiveAt=self.now + 60)
@@ -77,7 +83,9 @@ class SchedulePlanTests(unittest.TestCase):
         saved = dict(self.config, startMinute=780, endMinute=1140)
         now = stamp('2026-11-18T13:01:00+03:00')
         value, _ = plan.edit(saved, True, 720, 900, 'Europe/Moscow', now, '2026-11-18')
-        resumed = core.Policy(value, state=dict(core.default_state(), paused=False, usedNight='2026-11-18'))
+        updated, _ = plan.edit(value, True, 730, 900, 'Europe/Moscow', now + 2, '2026-11-18')
+        resumed = core.Policy(plan.start_current(updated, now + 2),
+                              state=dict(core.default_state(), paused=False, usedNight='2026-11-18'))
         self.assertFalse(resumed.status(now)['extensionAvailable'])
         self.assertFalse(resumed.blocked(stamp('2026-11-18T15:00:00+03:00')))
 
@@ -92,8 +100,19 @@ class SchedulePlanTests(unittest.TestCase):
         self.assertEqual(period[0], stamp('2026-03-08T03:30:00-04:00'))
         repeated_hour = stamp('2026-11-01T01:45:00-05:00')
         value, _ = plan.edit(self.config, True, 90, 240, 'America/New_York', repeated_hour)
-        period = plan.current_period(value, repeated_hour)
+        self.assertIsNone(plan.current_period(value, repeated_hour))
+        period = plan.current_period(plan.start_current(value, repeated_hour), repeated_hour)
         self.assertEqual(period[0], stamp('2026-11-01T01:30:00-04:00'))
+
+    def test_save_defers_both_current_occurrences_when_dst_makes_them_overlap(self):
+        now = stamp('2026-03-08T03:15:00-04:00')
+        value, _ = plan.edit(self.config, True, 180, 165, 'America/New_York', now)
+        armed = core.Policy(value, state=dict(core.default_state(), paused=False))
+        self.assertFalse(armed.blocked(now))
+        after_first_end = stamp('2026-03-08T04:00:00-04:00')
+        self.assertFalse(armed.blocked(after_first_end))
+        started = core.Policy(plan.start_current(value, after_first_end), state=armed.state)
+        self.assertTrue(started.blocked(after_first_end))
 
     def test_legacy_revision_identity_survives_an_active_edit(self):
         old = dict(startMinute=1320, endMinute=420, timeZone='Europe/Moscow', effectiveAt=self.now - 86400)
@@ -101,6 +120,19 @@ class SchedulePlanTests(unittest.TestCase):
         before = plan.current_period(value, self.now)[2]
         updated, _ = plan.edit(value, False, 1300, 400, 'UTC', self.now)
         self.assertEqual(plan.current_period(updated, self.now)[2], before)
+
+    def test_start_now_recognizes_an_active_legacy_revision_inside_its_first_window(self):
+        now = stamp('2026-11-18T13:30:00+03:00')
+        revision_at = stamp('2026-11-18T13:15:00+03:00')
+        active = dict(startMinute=780, endMinute=900, timeZone='Europe/Moscow', effectiveAt=revision_at)
+        pending = dict(startMinute=60, endMinute=120, timeZone='Asia/Tokyo', effectiveAt=now + 86400)
+        value = dict(self.config, scheduleRevisions=[active, pending])
+        started = plan.start_current(value, now)
+        self.assertEqual(plan.current_period(started, now), [
+            stamp('2026-11-18T13:00:00+03:00'), stamp('2026-11-18T15:00:00+03:00'),
+            '2026-11-18@' + str(revision_at),
+        ])
+        self.assertEqual(started['scheduleRevisions'], [active, pending])
 
     def test_invalid_equal_times_and_unknown_zone_do_not_modify_input(self):
         before = json.dumps(self.config)

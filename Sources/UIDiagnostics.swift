@@ -277,10 +277,43 @@ enum UIDiagnostics {
             let testFrame = controller.testButton.convert(controller.testButton.bounds, to: content)
             precondition(content.bounds.contains(testFrame), "Test button was clipped")
             precondition(content.hitTest(NSPoint(x: testFrame.midX, y: testFrame.midY)) === controller.testButton)
-            let startFrame = controller.startNowButton.convert(controller.startNowButton.bounds, to: content)
-            precondition(content.bounds.contains(startFrame), "Start now must fit in the protection card")
+            let selection = NightSchedule(startMinute: 1380, endMinute: 480, timeZone: "Etc/UTC")
+            var saved = Configuration(version: 2, targetUID: getuid(), startMinute: selection.startMinute,
+                endMinute: selection.endMinute, timeZone: selection.timeZone, mode: "production",
+                testUntil: 0, generation: "draft-check")
+            controller.config = nil
+            controller.buildContent(window, selection: selection)
+            let scheduleContent = window.contentView!
+            let timestamp = ISO8601DateFormatter()
+            let within = timestamp.date(from: "2026-11-21T02:00:00Z")!
+            let outside = timestamp.date(from: "2026-11-21T08:00:00Z")!
+            controller.updateStartAvailability(at: within)
+            precondition(controller.startNowButton.isHidden, "Start now requires an applied schedule")
+            saved.scheduleConfigured = true
+            controller.config = saved
+            controller.updateStartAvailability(at: outside)
+            precondition(controller.startNowButton.isHidden, "Start now must be hidden at the end of a block")
+            controller.updateStartAvailability(at: within)
+            scheduleContent.layoutSubtreeIfNeeded()
+            precondition(!controller.startNowButton.isHidden && controller.startNowButton.isEnabled)
+            let startFrame = controller.startNowButton.convert(controller.startNowButton.bounds, to: scheduleContent)
+            let applyFrame = controller.save.convert(controller.save.bounds, to: scheduleContent)
+            precondition(scheduleContent.bounds.contains(startFrame) && !startFrame.intersects(applyFrame))
+            precondition(AppPreferences.isRTL ? startFrame.maxX < applyFrame.minX : startFrame.minX > applyFrame.maxX)
+            let otherAccent = (index + 1) % InterfaceAccent.allCases.count
+            controller.accentPicker.selectItem(at: otherAccent)
+            controller.changeAccent()
+            controller.updateStartAvailability(at: within)
+            precondition(controller.startNowButton.isHidden && AppPreferences.accent == accent)
+            controller.accentPicker.selectItem(at: index % InterfaceAccent.allCases.count)
+            let otherLanguage = (index + 1) % AppPreferences.languages.count
+            controller.language.selectItem(at: otherLanguage)
+            controller.changeLanguage()
+            controller.updateStartAvailability(at: within)
+            precondition(controller.startNowButton.isHidden && AppPreferences.language == language)
+            controller.language.selectItem(at: index)
             controller.showApplyFeedback("allApplied", color: ShieldDesign.accent)
-            content.layoutSubtreeIfNeeded()
+            scheduleContent.layoutSubtreeIfNeeded()
             precondition(!controller.applyFeedback.isHidden && controller.applyFeedback.font!.pointSize >= 16)
             controller.dial.adjust(5)
             precondition(controller.start.stringValue == L10n.clock(controller.dial.start) && !controller.start.isEditable)

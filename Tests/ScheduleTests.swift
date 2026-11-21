@@ -43,6 +43,13 @@ struct ScheduleTests {
         precondition(daytime.contains(minute: 1019))
         precondition(!daytime.contains(minute: 1020))
 
+        let skippedStart = NightSchedule(startMinute: 150, endMinute: 255, timeZone: "America/New_York")
+        precondition(!skippedStart.isBlocked(at: date("2026-03-08T07:29:59Z")))
+        precondition(skippedStart.isBlocked(at: date("2026-03-08T07:30:00Z")))
+        let repeatedEnd = NightSchedule(startMinute: 30, endMinute: 90, timeZone: "America/New_York")
+        precondition(repeatedEnd.isBlocked(at: date("2026-11-01T05:29:59Z")))
+        precondition(!repeatedEnd.isBlocked(at: date("2026-11-01T06:15:00Z")))
+
         for invalid in [
             NightSchedule(startMinute: -1, endMinute: 480, timeZone: "Europe/Moscow"),
             NightSchedule(startMinute: 1380, endMinute: 1440, timeZone: "Europe/Moscow"),

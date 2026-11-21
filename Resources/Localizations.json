@@ -101,13 +101,13 @@
     "animation-earth": "Earth",
     "applySchedule": "Apply",
     "startNow": "Start now",
-    "protectionSection": "Protection",
-    "scheduleImmediate": "Changes apply immediately. If protection is on and the current time is within the selected hours, the screen locks.",
     "allApplied": "✓ All changes applied",
     "startFailed": "Protection could not start. Check NightLock’s permission.",
     "shieldQR": "Google Authenticator QR code",
     "scanAuthenticator": "Scan this QR code. In Google Authenticator, tap + → Scan a QR code.",
-    "confirmFromAuthenticator": "Enter the six-digit code from the NightLock entry in Google Authenticator."
+    "confirmFromAuthenticator": "Enter the six-digit code from the NightLock entry in Google Authenticator.",
+    "settingsSection": "Settings",
+    "appliedSchedule": "Applied schedule · %1"
   },
   "ru": {
     "subtitle": "Ваше время — под защитой. Ночь — для отдыха.",
@@ -211,13 +211,13 @@
     "animation-earth": "Земля",
     "applySchedule": "Применить",
     "startNow": "Начать прямо сейчас",
-    "protectionSection": "Защита",
-    "scheduleImmediate": "Расписание применяется сразу. Если защита включена и текущий час входит в выбранный интервал, экран заблокируется.",
     "allApplied": "✓ Все изменения применены",
     "startFailed": "Не удалось включить защиту. Проверьте разрешение NightLock.",
     "shieldQR": "QR-код Google Authenticator",
     "scanAuthenticator": "Отсканируйте QR-код. В Google Authenticator нажмите «+» → «Сканировать QR-код».",
-    "confirmFromAuthenticator": "Введите шестизначный код из записи NightLock в Google Authenticator."
+    "confirmFromAuthenticator": "Введите шестизначный код из записи NightLock в Google Authenticator.",
+    "settingsSection": "Настройки",
+    "appliedSchedule": "Текущее расписание · %1"
   },
   "es": {
     "subtitle": "Protege tu tiempo. Descansa por la noche.",
@@ -321,13 +321,13 @@
     "animation-earth": "Tierra",
     "applySchedule": "Aplicar",
     "startNow": "Empezar ahora",
-    "protectionSection": "Protección",
-    "scheduleImmediate": "Los cambios se aplican al instante. Con la protección activa, la pantalla se bloquea si la hora está en el intervalo elegido.",
     "allApplied": "✓ Todos los cambios aplicados",
     "startFailed": "No se pudo iniciar la protección. Revisa el permiso de NightLock.",
     "shieldQR": "Código QR de Google Authenticator",
     "scanAuthenticator": "Escanea el código QR. En Google Authenticator, toca + → Escanear un código QR.",
-    "confirmFromAuthenticator": "Introduce el código de seis dígitos de NightLock en Google Authenticator."
+    "confirmFromAuthenticator": "Introduce el código de seis dígitos de NightLock en Google Authenticator.",
+    "settingsSection": "Ajustes",
+    "appliedSchedule": "Horario aplicado · %1"
   },
   "fr": {
     "subtitle": "Protégez votre temps. Retrouvez vos nuits.",
@@ -431,13 +431,13 @@
     "animation-earth": "Terre",
     "applySchedule": "Appliquer",
     "startNow": "Démarrer maintenant",
-    "protectionSection": "Protection",
-    "scheduleImmediate": "Les changements s’appliquent immédiatement. Si la protection est active et que l’heure est dans la plage choisie, l’écran se verrouille.",
     "allApplied": "✓ Toutes les modifications sont appliquées",
     "startFailed": "Impossible de démarrer la protection. Vérifiez l’autorisation de NightLock.",
     "shieldQR": "Code QR Google Authenticator",
     "scanAuthenticator": "Scannez ce code QR. Dans Google Authenticator, touchez + → Scanner un code QR.",
-    "confirmFromAuthenticator": "Saisissez le code à six chiffres de l’entrée NightLock dans Google Authenticator."
+    "confirmFromAuthenticator": "Saisissez le code à six chiffres de l’entrée NightLock dans Google Authenticator.",
+    "settingsSection": "Réglages",
+    "appliedSchedule": "Horaire appliqué · %1"
   },
   "pt": {
     "subtitle": "Proteja seu tempo. Descanse à noite.",
@@ -541,13 +541,13 @@
     "animation-earth": "Terra",
     "applySchedule": "Aplicar",
     "startNow": "Começar agora",
-    "protectionSection": "Proteção",
-    "scheduleImmediate": "As alterações são aplicadas imediatamente. Com a proteção ativa, o ecrã bloqueia dentro do horário selecionado.",
     "allApplied": "✓ Todas as alterações foram aplicadas",
     "startFailed": "Não foi possível iniciar a proteção. Verifique a permissão do NightLock.",
     "shieldQR": "Código QR do Google Authenticator",
     "scanAuthenticator": "Digitalize este código QR. No Google Authenticator, toque em + → Digitalizar um código QR.",
-    "confirmFromAuthenticator": "Introduza o código de seis dígitos de NightLock no Google Authenticator."
+    "confirmFromAuthenticator": "Introduza o código de seis dígitos de NightLock no Google Authenticator.",
+    "settingsSection": "Definições",
+    "appliedSchedule": "Horário aplicado · %1"
   },
   "zh": {
     "subtitle": "守护你的时间，让夜晚回归休息。",
@@ -651,13 +651,13 @@
     "animation-earth": "地球",
     "applySchedule": "应用",
     "startNow": "立即开始",
-    "protectionSection": "防护",
-    "scheduleImmediate": "更改立即生效。如果防护已开启且当前时间在所选时段内，屏幕将锁定。",
     "allApplied": "✓ 所有更改均已应用",
     "startFailed": "无法启动防护，请检查 NightLock 的权限。",
     "shieldQR": "Google Authenticator 二维码",
     "scanAuthenticator": "请扫描此二维码。在 Google Authenticator 中点击“+”→“扫描二维码”。",
-    "confirmFromAuthenticator": "输入 Google Authenticator 中 NightLock 条目的六位数验证码。"
+    "confirmFromAuthenticator": "输入 Google Authenticator 中 NightLock 条目的六位数验证码。",
+    "settingsSection": "设置",
+    "appliedSchedule": "当前日程 · %1"
   },
   "hi": {
     "subtitle": "अपना समय बचाएँ। रात को आराम करें।",
@@ -761,13 +761,13 @@
     "animation-earth": "पृथ्वी",
     "applySchedule": "लागू करें",
     "startNow": "अभी शुरू करें",
-    "protectionSection": "सुरक्षा",
-    "scheduleImmediate": "बदलाव तुरंत लागू होते हैं। सुरक्षा चालू होने पर चुने गए समय के दौरान स्क्रीन लॉक होगी।",
     "allApplied": "✓ सभी बदलाव लागू हो गए",
     "startFailed": "सुरक्षा शुरू नहीं हो सकी। NightLock की अनुमति जाँचें।",
     "shieldQR": "Google Authenticator QR कोड",
     "scanAuthenticator": "यह QR कोड स्कैन करें। Google Authenticator में + → QR कोड स्कैन करें।",
-    "confirmFromAuthenticator": "Google Authenticator में NightLock का छह अंकों का कोड दर्ज करें।"
+    "confirmFromAuthenticator": "Google Authenticator में NightLock का छह अंकों का कोड दर्ज करें।",
+    "settingsSection": "सेटिंग्स",
+    "appliedSchedule": "लागू समय-सारणी · %1"
   },
   "bn": {
     "subtitle": "আপনার সময় রক্ষা করুন। রাতে বিশ্রাম নিন।",
@@ -871,13 +871,13 @@
     "animation-earth": "পৃথিবী",
     "applySchedule": "প্রয়োগ করুন",
     "startNow": "এখনই শুরু করুন",
-    "protectionSection": "সুরক্ষা",
-    "scheduleImmediate": "পরিবর্তন সঙ্গে সঙ্গে প্রয়োগ হয়। সুরক্ষা চালু থাকলে নির্বাচিত সময়ে স্ক্রিন লক হবে।",
     "allApplied": "✓ সব পরিবর্তন প্রয়োগ হয়েছে",
     "startFailed": "সুরক্ষা চালু করা যায়নি। NightLock-এর অনুমতি যাচাই করুন।",
     "shieldQR": "Google Authenticator QR কোড",
     "scanAuthenticator": "QR কোডটি স্ক্যান করুন। Google Authenticator-এ + → QR কোড স্ক্যান করুন।",
-    "confirmFromAuthenticator": "Google Authenticator-এ NightLock-এর ছয় অঙ্কের কোড লিখুন।"
+    "confirmFromAuthenticator": "Google Authenticator-এ NightLock-এর ছয় অঙ্কের কোড লিখুন।",
+    "settingsSection": "সেটিংস",
+    "appliedSchedule": "প্রয়োগ করা সময়সূচি · %1"
   },
   "ar": {
     "subtitle": "احمِ وقتك. واجعل الليل للراحة.",
@@ -981,13 +981,13 @@
     "animation-earth": "الأرض",
     "applySchedule": "تطبيق",
     "startNow": "ابدأ الآن",
-    "protectionSection": "الحماية",
-    "scheduleImmediate": "تُطبّق التغييرات فورًا. عند تفعيل الحماية، تُقفل الشاشة إذا كان الوقت ضمن الفترة المحددة.",
     "allApplied": "✓ تم تطبيق جميع التغييرات",
     "startFailed": "تعذّر تشغيل الحماية. تحقّق من إذن NightLock.",
     "shieldQR": "رمز QR في Google Authenticator",
     "scanAuthenticator": "امسح رمز QR. في Google Authenticator، اضغط على + ثم «مسح رمز QR».",
-    "confirmFromAuthenticator": "أدخل الرمز المكوّن من ستة أرقام من إدخال NightLock في Google Authenticator."
+    "confirmFromAuthenticator": "أدخل الرمز المكوّن من ستة أرقام من إدخال NightLock في Google Authenticator.",
+    "settingsSection": "الإعدادات",
+    "appliedSchedule": "الجدول المطبّق · %1"
   },
   "ur": {
     "subtitle": "اپنے وقت کی حفاظت کریں۔ رات آرام کے لیے ہے۔",
@@ -1091,13 +1091,13 @@
     "animation-earth": "زمین",
     "applySchedule": "لاگو کریں",
     "startNow": "ابھی شروع کریں",
-    "protectionSection": "تحفظ",
-    "scheduleImmediate": "تبدیلیاں فوراً لاگو ہوتی ہیں۔ تحفظ آن ہو تو منتخب وقت میں اسکرین لاک ہو جائے گی۔",
     "allApplied": "✓ تمام تبدیلیاں لاگو ہو گئیں",
     "startFailed": "تحفظ شروع نہیں ہو سکا۔ NightLock کی اجازت چیک کریں۔",
     "shieldQR": "Google Authenticator کا QR کوڈ",
     "scanAuthenticator": "یہ QR کوڈ اسکین کریں۔ Google Authenticator میں + → QR کوڈ اسکین کریں۔",
-    "confirmFromAuthenticator": "Google Authenticator میں NightLock کا چھ ہندسوں والا کوڈ درج کریں۔"
+    "confirmFromAuthenticator": "Google Authenticator میں NightLock کا چھ ہندسوں والا کوڈ درج کریں۔",
+    "settingsSection": "ترتیبات",
+    "appliedSchedule": "لاگو شدہ شیڈول · %1"
   },
   "id": {
     "subtitle": "Lindungi waktumu. Istirahatlah di malam hari.",
@@ -1201,12 +1201,12 @@
     "animation-earth": "Bumi",
     "applySchedule": "Terapkan",
     "startNow": "Mulai sekarang",
-    "protectionSection": "Perlindungan",
-    "scheduleImmediate": "Perubahan langsung berlaku. Saat perlindungan aktif, layar terkunci jika waktu sekarang berada dalam rentang pilihan.",
     "allApplied": "✓ Semua perubahan telah diterapkan",
     "startFailed": "Perlindungan gagal dimulai. Periksa izin NightLock.",
     "shieldQR": "Kode QR Google Authenticator",
     "scanAuthenticator": "Pindai kode QR ini. Di Google Authenticator, ketuk + → Pindai kode QR.",
-    "confirmFromAuthenticator": "Masukkan kode enam digit dari entri NightLock di Google Authenticator."
+    "confirmFromAuthenticator": "Masukkan kode enam digit dari entri NightLock di Google Authenticator.",
+    "settingsSection": "Pengaturan",
+    "appliedSchedule": "Jadwal yang diterapkan · %1"
   }
 }

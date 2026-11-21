@@ -237,15 +237,20 @@ def wait_job(label):
 def activate(mode='production', duration=60, sleep_enabled=True, display=None, quiet=False):
     require_root()
     with pairing_lock(False):
-        return start_protection(config(), mode, duration, sleep_enabled, display, quiet)
+        value = config()
+        if loaded('system/' + core.SERVICE):
+            raise SystemExit('Already running. Stop the current test before starting another mode.')
+        require_protection_permission(value['targetUID'], mode)
+        return start_protection(value, mode, duration, sleep_enabled, display, quiet)
+
+
+def require_protection_permission(uid, mode='production'):
+    if mode != 'control' and not probe(uid):
+        raise SystemExit('macOS не разрешает NightLock фильтровать клавиатуру. Включите NightLock в «Универсальном доступе»; защита не запущена.')
 
 
 def start_protection(value, mode='production', duration=60, sleep_enabled=True, display=None, quiet=False):
     uid = value['targetUID']
-    if loaded('system/' + core.SERVICE):
-        raise SystemExit('Already running. Stop the current test before starting another mode.')
-    if mode != 'control' and not probe(uid):
-        raise SystemExit('macOS не разрешает NightLock фильтровать клавиатуру. Включите NightLock в «Универсальном доступе»; защита не запущена.')
     if mode != 'production' and not 30 <= duration <= 3600:
         raise SystemExit('Test duration must be 30–3600 seconds; default is 60.')
     value.update(mode=mode, generation=str(uuid.uuid4()),
@@ -313,6 +318,7 @@ def prepare_test():
                  timeZone='Etc/GMT-3', scheduleConfigured=True, scheduleRevisions=[])
     value.pop('scheduleBaseIdentity', None)
     value.pop('scheduleCarryover', None)
+    value.pop('scheduleOccurrence', None)
     value.pop('testDisplaySchedule', None)
     value.pop('testSleepEnabled', None)
     core.validate_config(value)
@@ -339,30 +345,55 @@ def stop(uid=None):
     print('Fully stopped: input released, GUI and service unloaded, autostart disabled.')
 
 
-def save_schedule(start, end, zone, uid, *, start_now=False):
-    require_root()
-    with pairing_lock(False):
-        value = config()
-        if value['targetUID'] != uid:
-            raise ValueError('Wrong target account')
-        state = json.loads(core.read_secure(core.STATE_DIR / 'state.json', private=True))
-        marker = json.loads(core.read_secure(core.RUNTIME))
-        protection = 'paused'
-        if not (state['paused'] or marker['paused']):
-            protection = 'production' if value['mode'] == 'production' else 'test'
+def schedule_context(uid):
+    value = config()
+    if value['targetUID'] != uid:
+        raise ValueError('Wrong target account')
+    state = json.loads(core.read_secure(core.STATE_DIR / 'state.json', private=True))
+    marker = json.loads(core.read_secure(core.RUNTIME))
+    protection = 'paused'
+    if not (state['paused'] or marker['paused']):
+        protection = 'production' if value['mode'] == 'production' else 'test'
+    return value, state, protection
 
-        running = start_now and loaded('system/' + core.SERVICE)
+
+def save_schedule(start, end, zone, uid, *, arm=False):
+    require_root()
+    schedule_plan.validate_schedule(dict(startMinute=start, endMinute=end, timeZone=zone))
+    with pairing_lock(False):
+        value, state, protection = schedule_context(uid)
+        running = arm and loaded('system/' + core.SERVICE)
         if running and protection != 'production':
             raise SystemExit('Stop the current test or wait for protection to finish stopping.')
+        if arm and not running:
+            require_protection_permission(uid)
         updated, selection = schedule_plan.edit(
             value, protection != 'production', start, end, zone, time.time(), state['usedNight'])
         core.validate_config(updated)
-        if start_now and not running:
+        if arm and not running:
             start_protection(updated, quiet=True)
             protection = 'production'
         else:
             core.atomic_json(core.CONFIG, updated, 0o644)
     print(json.dumps(dict(selection, ok=True, protection=protection)))
+
+
+def start_now(uid):
+    require_root()
+    with pairing_lock(False):
+        value, _, protection = schedule_context(uid)
+        running = loaded('system/' + core.SERVICE)
+        updated = schedule_plan.start_current(value, time.time())
+        if running:
+            if protection != 'production':
+                raise SystemExit('Stop the current test or wait for protection to finish stopping.')
+            core.validate_config(updated)
+            core.atomic_json(core.CONFIG, updated, 0o644)
+        else:
+            require_protection_permission(uid)
+            # Permission probing can take us across the end of the selected window.
+            start_protection(schedule_plan.start_current(value, time.time()), quiet=True)
+    print(json.dumps(dict(ok=True, protection='production')))
 
 
 PAIR_ERRORS = {
@@ -503,7 +534,9 @@ def main():
     schedule.add_argument('--end-minute', type=int, required=True)
     schedule.add_argument('--time-zone', required=True)
     schedule.add_argument('--target-uid', type=int, required=True)
-    schedule.add_argument('--activate', action='store_true')
+    schedule.add_argument('--arm', action='store_true')
+    start = commands.add_parser('start-now')
+    start.add_argument('--target-uid', type=int, required=True)
     pairing = commands.add_parser('pair')
     pairing.add_argument('--gui', action='store_true')
     pairing.add_argument('--language', choices=PAIR_LANGUAGES, default='ru')
@@ -525,7 +558,8 @@ def main():
         print(json.dumps(dict(ok=True, testUntil=value['testUntil'])))
     elif options.command == 'schedule':
         save_schedule(options.start_minute, options.end_minute, options.time_zone, options.target_uid,
-                      start_now=options.activate)
+                      arm=options.arm)
+    elif options.command == 'start-now': start_now(options.target_uid)
     elif options.command == 'check-permissions': sys.exit(0 if check_permissions() else 2)
     elif options.command == 'request-permissions': request_permissions()
     elif options.command == 'stop': stop(options.target_uid)

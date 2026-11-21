@@ -1,6 +1,6 @@
 import Foundation
 
-struct NightSchedule: Codable {
+struct NightSchedule: Codable, Equatable {
     let startMinute: Int
     let endMinute: Int
     let timeZone: String
@@ -23,11 +23,27 @@ struct NightSchedule: Codable {
     func isBlocked(at date: Date, allowedUntil: Date? = nil) -> Bool {
         if let deadline = allowedUntil, date < deadline { return false }
         var calendar = Calendar(identifier: .gregorian)
-        guard let zone = TimeZone(identifier: timeZone) else { return false }
+        guard (0..<1440).contains(startMinute), (0..<1440).contains(endMinute), startMinute != endMinute,
+              let zone = TimeZone(identifier: timeZone) else { return false }
         calendar.timeZone = zone
-        let parts = calendar.dateComponents([.hour, .minute], from: date)
-        guard let hour = parts.hour, let minute = parts.minute else { return false }
-        return contains(minute: hour * 60 + minute)
+        let today = calendar.startOfDay(for: date)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today)
+        func boundary(_ minute: Int, on day: Date) -> Date? {
+            if let match = calendar.date(bySettingHour: minute / 60, minute: minute % 60, second: 0,
+                                         of: day, matchingPolicy: .strict, repeatedTimePolicy: .first),
+               calendar.isDate(match, inSameDayAs: day) { return match }
+            var parts = calendar.dateComponents([.year, .month, .day], from: day)
+            parts.hour = minute / 60
+            parts.minute = minute % 60
+            parts.second = 0
+            return calendar.date(from: parts)
+        }
+        return [today, yesterday].compactMap { $0 }.contains { day in
+            let endDay = endMinute > startMinute ? day : calendar.date(byAdding: .day, value: 1, to: day)
+            guard let endDay, let start = boundary(startMinute, on: day),
+                  let end = boundary(endMinute, on: endDay) else { return false }
+            return start <= date && date < end
+        }
     }
 }
 
