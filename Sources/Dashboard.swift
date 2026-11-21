@@ -37,20 +37,22 @@ final class SurfaceView: NSView {
     }
 }
 
-final class DashboardController: NSObject, NSApplicationDelegate {
+final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     var window: NSWindow?
     var timer: Timer?
     var status = NSTextField(labelWithString: "")
     var active = NSTextField(wrappingLabelWithString: "")
     var pending = NSTextField(wrappingLabelWithString: "")
     var feedback = NSTextField(wrappingLabelWithString: "")
-    var start = NSDatePicker()
-    var end = NSDatePicker()
+    var applyFeedback = NSTextField(wrappingLabelWithString: "")
+    var start = NSTextField(labelWithString: "")
+    var end = NSTextField(labelWithString: "")
     var zone = NSComboBox()
     var language = NSPopUpButton()
     var accentPicker = NSPopUpButton()
     var testDuration = NSPopUpButton()
     var save = NSButton()
+    var startNowButton = NSButton()
     var dial = ScheduleDial()
     var setupSurface: SurfaceView?
     var config: Configuration?
@@ -65,7 +67,6 @@ final class DashboardController: NSObject, NSApplicationDelegate {
     var waitingForPermission = false
     var checkingPermission = false
     var lastPermissionCheck: TimeInterval = 0
-    var scheduleDirty = false
     // Foundation accepts fixed Etc zones but omits them from its advertised list.
     let zones = Array(Set(["UTC", "Etc/GMT-3"] + TimeZone.knownTimeZoneIdentifiers)).sorted()
 
@@ -89,21 +90,10 @@ final class DashboardController: NSObject, NSApplicationDelegate {
         if let width = width { view.widthAnchor.constraint(equalToConstant: width).isActive = true }
         if let height = height { view.heightAnchor.constraint(equalToConstant: height).isActive = true }
     }
-    func field(_ picker: NSDatePicker, minute: Int) {
-        picker.datePickerStyle = .textFieldAndStepper
-        picker.datePickerElements = [.hourMinute]
-        picker.locale = Locale(identifier: "en_GB")
-        picker.timeZone = TimeZone(secondsFromGMT: 0)
-        picker.dateValue = Date(timeIntervalSince1970: Double(minute * 60))
-        picker.font = .monospacedDigitSystemFont(ofSize: 30, weight: .medium)
-        picker.isBezeled = false; picker.drawsBackground = false
-        picker.target = self; picker.action = #selector(edited)
-        size(picker, width: 150, height: 52)
-    }
-    func minute(_ picker: NSDatePicker) -> Int {
-        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let parts = calendar.dateComponents([.hour, .minute], from: picker.dateValue)
-        return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+    func timeLabel(_ minute: Int) -> NSTextField {
+        let label = NSTextField(labelWithString: L10n.clock(minute))
+        label.font = .monospacedDigitSystemFont(ofSize: 30, weight: .medium)
+        return label
     }
 
     func makeWindow() -> NSWindow {
@@ -129,23 +119,22 @@ final class DashboardController: NSObject, NSApplicationDelegate {
         let title = NSTextField(labelWithString: "NightLock")
         title.font = .systemFont(ofSize: 32, weight: .bold)
         let identity = column([title, label("subtitle", size: 15, secondary: true)], spacing: 7)
-        status = label("ready", size: 13, weight: .medium)
+        status = label("off", size: 13, weight: .medium)
         status.textColor = .secondaryLabelColor
         let header = NSStackView(views: AppPreferences.isRTL ? [status, NSView(), identity] : [identity, NSView(), status])
         header.alignment = .centerY; header.distribution = .fill
 
-        start = NSDatePicker(); end = NSDatePicker()
-        field(start, minute: selection.startMinute); field(end, minute: selection.endMinute)
-        start.isEnabled = !busy; end.isEnabled = !busy
+        start = timeLabel(selection.startMinute); end = timeLabel(selection.endMinute)
         dial = ScheduleDial(); dial.start = selection.startMinute; dial.end = selection.endMinute
+        dial.allowsEditing = !busy
         dial.setAccessibilityElement(true); dial.setAccessibilityRole(.slider)
         dial.setAccessibilityLabel(L10n.text("schedule"))
-        size(dial, width: 220, height: 220)
+        size(dial, width: 263, height: 263)
         dial.changed = { [weak self] a, b in
             guard let self = self else { return }
-            self.start.dateValue = Date(timeIntervalSince1970: Double(a*60))
-            self.end.dateValue = Date(timeIntervalSince1970: Double(b*60))
-            self.scheduleDirty = true
+            self.start.stringValue = L10n.clock(a)
+            self.end.stringValue = L10n.clock(b)
+            self.edited()
         }
         let from = column([label("start", secondary: true), start], spacing: 6)
         let until = column([label("end", secondary: true), end], spacing: 6)
@@ -156,6 +145,7 @@ final class DashboardController: NSObject, NSApplicationDelegate {
         zone.completes = true; zone.numberOfVisibleItems = 12
         zone.stringValue = selection.timeZone == "Etc/GMT-3" ? "UTC+03:00" : selection.timeZone
         zone.target = self; zone.action = #selector(edited)
+        zone.delegate = self
         zone.font = .systemFont(ofSize: 15)
         zone.isEnabled = !busy; zone.placeholderString = L10n.text("zonehelp")
         size(zone, width: 386, height: 30)
@@ -165,19 +155,25 @@ final class DashboardController: NSObject, NSApplicationDelegate {
         let scheduleHead = label("schedule", size: 19, weight: .semibold)
         let timeRow = NSStackView(views: AppPreferences.isRTL ? [dial, NSView(), times] : [times, NSView(), dial]); timeRow.spacing = 14; timeRow.alignment = .centerY
         timeRow.distribution = .fill
-        let footnote = label("footer", size: 12, secondary: true)
-        save = NightActionButton(title: L10n.text("save"), target: self, action: #selector(saveSchedule))
+        let footnote = label("scheduleImmediate", size: 12, secondary: true)
+        save = NightActionButton(title: L10n.text("applySchedule"), target: self, action: #selector(saveSchedule))
         save.isBordered = false
         save.isEnabled = !busy
-        let scheduleStack = column([scheduleHead, timeRow, label("timezone", weight: .medium), zone, active, pending, footnote, save], spacing: 10)
+        (save as? NightActionButton)?.emphasized = true
+        applyFeedback = NSTextField(wrappingLabelWithString: "")
+        applyFeedback.font = .systemFont(ofSize: 16, weight: .semibold)
+        applyFeedback.isHidden = true
+        let scheduleStack = column([scheduleHead, timeRow, label("timezone", weight: .medium),
+                                    zone, active, pending, footnote, save, applyFeedback], spacing: 8)
         timeRow.widthAnchor.constraint(equalTo: scheduleStack.widthAnchor).isActive = true
         active.widthAnchor.constraint(equalTo: scheduleStack.widthAnchor).isActive = true
         pending.widthAnchor.constraint(equalTo: scheduleStack.widthAnchor).isActive = true
         footnote.widthAnchor.constraint(equalTo: scheduleStack.widthAnchor).isActive = true
+        applyFeedback.widthAnchor.constraint(equalTo: scheduleStack.widthAnchor).isActive = true
         let scheduleCard = SurfaceView()
         scheduleCard.wrap(scheduleStack)
         scheduleCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 530).isActive = true
-        size(scheduleCard, height: 530)
+        size(scheduleCard, height: 570)
 
         language = NSPopUpButton()
         for (_, name) in AppPreferences.languages { language.addItem(withTitle: name) }
@@ -212,12 +208,23 @@ final class DashboardController: NSObject, NSApplicationDelegate {
         pairingButton = NightActionButton(title: L10n.text("pairSetUp"), target: self, action: #selector(pairAuthenticator))
         pairingButton.isBordered = false
         pairingButton.isEnabled = !busy
-        let testStack = column([label("testSection", size: 19, weight: .semibold),
-                                label("testDuration", secondary: true), testDuration, testButton, pairingButton], spacing: 12)
-        let testCard = SurfaceView()
-        testCard.wrap(testStack)
-        size(testCard, width: 282, height: 246)
-        let side = column([testCard, preferencesCard], spacing: 14)
+        startNowButton = NightActionButton(title: L10n.text("startNow"), target: self, action: #selector(startNow))
+        startNowButton.isBordered = false
+        startNowButton.isEnabled = !busy && marker()?.paused != false
+        let protectionStack = column([label("protectionSection", size: 19, weight: .semibold),
+                                      startNowButton, pairingButton], spacing: 12)
+        let protectionCard = SurfaceView()
+        protectionCard.wrap(protectionStack)
+        size(protectionCard, width: 282, height: 169)
+        var sideCards: [NSView] = [protectionCard, preferencesCard]
+        if DistributionSettings.testControlsEnabled {
+            let testCard = SurfaceView()
+            testCard.wrap(column([label("testSection", size: 19, weight: .semibold),
+                                  testDuration, testButton], spacing: 10))
+            size(testCard, width: 282, height: 163)
+            sideCards.append(testCard)
+        }
+        let side = column(sideCards, spacing: 14)
         let main = NSStackView(views: AppPreferences.isRTL ? [side, scheduleCard] : [scheduleCard, side])
         main.distribution = .fill
         main.spacing = 22; main.alignment = .top
@@ -285,10 +292,11 @@ final class DashboardController: NSObject, NSApplicationDelegate {
             return
         }
         guard let value = marker() else { status.stringValue = L10n.text("unknown"); return }
+        startNowButton.isEnabled = value.paused && !busy
         if value.paused {
             let ended = testActive
             testActive = false
-            status.stringValue = L10n.text(ended ? "testEnded" : "ready")
+            status.stringValue = L10n.text(ended && DistributionSettings.testControlsEnabled ? "testEnded" : "off")
             testButton.title = L10n.text("testNow")
             if ended { show() }
             return
@@ -312,9 +320,12 @@ final class DashboardController: NSObject, NSApplicationDelegate {
     }
     func currentSelection() -> NightSchedule {
         let selected = zone.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return NightSchedule(startMinute: minute(start), endMinute: minute(end), timeZone: selected == "UTC+03:00" ? "Etc/GMT-3" : selected)
+        return NightSchedule(startMinute: dial.start, endMinute: dial.end, timeZone: selected == "UTC+03:00" ? "Etc/GMT-3" : selected)
     }
-    @objc func edited() { scheduleDirty = true; dial.start = minute(start); dial.end = minute(end); dial.needsDisplay = true }
+    @objc func edited() {
+        applyFeedback.isHidden = true
+    }
+    @objc func controlTextDidChange(_ notification: Notification) { edited() }
     @objc func changeLanguage() {
         UserDefaults.standard.set(AppPreferences.languages[language.indexOfSelectedItem].0, forKey: "interfaceLanguage")
         AppPreferences.broadcast()
@@ -345,6 +356,7 @@ final class DashboardController: NSObject, NSApplicationDelegate {
         pairingButton.isEnabled = false
         testButton.isEnabled = false
         save.isEnabled = false
+        startNowButton.isEnabled = false
         feedback.stringValue = L10n.text("pairWorking")
         PairingSetup.run { [weak self] key in
             guard let self else { return }
@@ -352,6 +364,7 @@ final class DashboardController: NSObject, NSApplicationDelegate {
             self.pairingButton.isEnabled = !self.busy
             self.testButton.isEnabled = !self.busy
             self.save.isEnabled = !self.busy
+            self.startNowButton.isEnabled = !self.busy && marker()?.paused != false
             self.feedback.stringValue = L10n.text(key)
         }
     }
@@ -400,7 +413,7 @@ final class DashboardController: NSObject, NSApplicationDelegate {
         waitingForPermission = result != true
         if result == true {
             UserDefaults.standard.set(true, forKey: "setupCompleted")
-            status.stringValue = L10n.text("ready")
+            status.stringValue = L10n.text("off")
             feedback.stringValue = L10n.text("permissionReady")
         } else {
             feedback.stringValue = L10n.text(result == false ? "permissionWaiting" : "permissionCheckFailed")
@@ -408,12 +421,17 @@ final class DashboardController: NSObject, NSApplicationDelegate {
     }
     func setLaunching(_ value: Bool) {
         launching = value
+        updateActionAvailability()
+    }
+    func updateActionAvailability() {
         testButton.isEnabled = !busy; save.isEnabled = !busy
-        start.isEnabled = !busy; end.isEnabled = !busy; zone.isEnabled = !busy
+        dial.allowsEditing = !busy; zone.isEnabled = !busy
+        startNowButton.isEnabled = !busy && marker()?.paused != false
+        pairingButton.isEnabled = !busy
         testDuration.isEnabled = !busy
     }
     @objc func testClicked() {
-        guard !busy, !checkingPermission else { return }
+        guard DistributionSettings.testControlsEnabled, !busy, !checkingPermission else { return }
         if let current = marker(), !current.paused {
             guard current.mode == "shield" else { feedback.stringValue = L10n.text("testBusy"); return }
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -493,48 +511,82 @@ final class DashboardController: NSObject, NSApplicationDelegate {
     }
     @objc func saveSchedule() {
         guard !busy else { return }
+        guard let selection = validatedSelection() else { return }
+        persistSchedule(selection, activate: false)
+    }
+
+    @objc func startNow() {
+        guard !busy, !checkingPermission, marker()?.paused != false,
+              let selection = validatedSelection() else { return }
+        setLaunching(true)
+        status.stringValue = L10n.text("preparing")
+        checkPermissionCapability { [weak self] result in
+            guard let self else { return }
+            self.setLaunching(false)
+            if result == true {
+                self.waitingForPermission = false
+                self.persistSchedule(selection, activate: true)
+            } else {
+                self.receivedPermissionCheck(result)
+                if result == false { self.requestAccess() }
+            }
+        }
+    }
+
+    func validatedSelection() -> NightSchedule? {
         let selection = currentSelection()
         guard (try? selection.validate()) != nil, zones.contains(selection.timeZone) else {
-            feedback.stringValue = L10n.text("invalid"); feedback.textColor = .systemOrange; return
+            showApplyFeedback("invalid", color: .systemOrange)
+            return nil
         }
-        saving = true; save.isEnabled = false; start.isEnabled = false; end.isEnabled = false; zone.isEnabled = false
-        testButton.isEnabled = false
-        feedback.stringValue = L10n.text("saving")
+        return selection
+    }
+
+    func showApplyFeedback(_ key: String, color: NSColor) {
+        applyFeedback.stringValue = L10n.text(key)
+        applyFeedback.textColor = color
+        applyFeedback.isHidden = false
+    }
+
+    func persistSchedule(_ selection: NightSchedule, activate: Bool) {
+        saving = true
+        updateActionAvailability()
+        showApplyFeedback("saving", color: .secondaryLabelColor)
         let shellQuote: (String) -> String = { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         let command = "/usr/bin/python3 -I " + shellQuote(installPath + "/manage.py")
             + " schedule --start-minute \(selection.startMinute) --end-minute \(selection.endMinute) --time-zone "
-            + shellQuote(selection.timeZone) + " --target-uid \(getuid())"
+            + shellQuote(selection.timeZone) + " --target-uid \(getuid())" + (activate ? " --activate" : "")
         let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         let script = "do shell script \"" + escaped + "\" with administrator privileges"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let process = Process(); let output = Pipe(); let errors = Pipe()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
             process.arguments = ["-e", script]; process.standardOutput = output; process.standardError = errors
-            var success = false; var result: [String: Any]?; var canceled = false
+            var success = false
+            var canceled = false
+            var denied = false
             do {
                 try process.run()
                 let data = output.fileHandleForReading.readDataToEndOfFile()
                 let error = errors.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
-                success = process.terminationStatus == 0
-                result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                canceled = String(data: error, encoding: .utf8)?.contains("-128") == true
+                let response = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                success = process.terminationStatus == 0 && response?["ok"] as? Bool == true
+                let message = String(data: error, encoding: .utf8) ?? ""
+                canceled = message.contains("-128")
+                denied = message.contains("macOS")
             } catch { }
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                self.saving = false; self.save.isEnabled = true
-                self.testButton.isEnabled = true
-                self.start.isEnabled = true; self.end.isEnabled = true; self.zone.isEnabled = true
-                if success, let result = result {
-                    self.config = try? loadConfiguration(); self.scheduleDirty = false; self.updateLabels()
-                    if result["initial"] as? Bool == true { self.feedback.stringValue = L10n.text("initialSaved") }
-                    else if let at = result["effectiveAt"] as? Double {
-                        self.feedback.stringValue = L10n.text("pendingSaved", L10n.date(Date(timeIntervalSince1970: at), zone: selection.timeZone))
-                    }
-                    self.feedback.textColor = .secondaryLabelColor
+                self.saving = false
+                self.updateActionAvailability()
+                if success {
+                    self.config = try? loadConfiguration(); self.updateLabels()
+                    self.showApplyFeedback("allApplied", color: ShieldDesign.accent)
+                    self.refreshStatus()
                 } else {
-                    self.feedback.stringValue = L10n.text(canceled ? "canceled" : "failed")
-                    self.feedback.textColor = .systemOrange
+                    self.showApplyFeedback(canceled ? "canceled" : (activate ? "startFailed" : "failed"), color: .systemOrange)
+                    if activate && denied { self.requestAccess() }
                 }
             }
         }

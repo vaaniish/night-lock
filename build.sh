@@ -2,9 +2,29 @@
 set -euo pipefail
 project_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 cd "$project_dir"
-app_dir="$project_dir/build/NightLock.app"
+output_dir="$project_dir/build"
+short_version=2.0
+bundle_version=2
+minimum_system_version=13.0
+swift_flags=()
+diagnostics=("$project_dir/Sources/UIDiagnostics.swift")
+if [[ $# -eq 2 && $1 == --release && $2 =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+    output_dir="$output_dir/release"
+    short_version=$2
+    bundle_version=$2
+    minimum_system_version=26.0
+    swift_flags=(-D NIGHTLOCK_RELEASE -target arm64-apple-macosx26.0)
+    diagnostics=()
+elif (( $# != 0 )); then
+    printf 'Usage: %s [--release MAJOR.MINOR.PATCH]\n' "$0" >&2
+    exit 2
+fi
+mkdir -p "$output_dir"
+staging_dir="$(/usr/bin/mktemp -d "$output_dir/.nightlock-app.XXXXXXXX")"
+trap 'rm -rf -- "$staging_dir"' EXIT
+app_dir="$staging_dir/NightLock.app"
 mkdir -p "$app_dir/Contents/MacOS"
-/usr/bin/xcrun swiftc -swift-version 5 -O \
+/usr/bin/xcrun swiftc -swift-version 5 -O ${swift_flags[@]+"${swift_flags[@]}"} \
     "$project_dir/Sources/Schedule.swift" "$project_dir/Sources/ShieldLifecycle.swift" \
     "$project_dir/Sources/KeyboardGate.swift" \
     "$project_dir/Sources/Dashboard.swift" \
@@ -16,17 +36,17 @@ mkdir -p "$app_dir/Contents/MacOS"
     "$project_dir/Sources/ASCIIAnimations.swift" "$project_dir/Sources/ASCIICosmicMotion.swift" \
     "$project_dir/Sources/ASCIIOrganicMotion.swift" "$project_dir/Sources/ASCIIPlanetaryMotion.swift" \
     "$project_dir/Sources/ShieldAnimationPicker.swift" \
-    "$project_dir/Sources/UIDiagnostics.swift" \
+    ${diagnostics[@]+"${diagnostics[@]}"} \
     "$project_dir/Sources/NightLock.swift" -o "$app_dir/Contents/MacOS/NightLock"
-/usr/bin/python3 - "$app_dir/Contents/Info.plist" <<'PY'
+/usr/bin/python3 - "$app_dir/Contents/Info.plist" "$short_version" "$bundle_version" "$minimum_system_version" <<'PY'
 import hashlib,plistlib,sys
 from pathlib import Path
 build_id=hashlib.sha256((Path(sys.argv[1]).parent/'MacOS/NightLock').read_bytes()).hexdigest()
 with open(sys.argv[1],'wb') as f:
     plistlib.dump(dict(CFBundleIdentifier='local.nightlock.app', CFBundleName='NightLock',
         CFBundleDisplayName='NightLock', CFBundleExecutable='NightLock', CFBundlePackageType='APPL',
-        CFBundleShortVersionString='2.0', CFBundleVersion='2', LSUIElement=True,
-        NSHighResolutionCapable=True, LSMinimumSystemVersion='13.0',
+        CFBundleShortVersionString=sys.argv[2], CFBundleVersion=sys.argv[3], LSUIElement=True,
+        NSHighResolutionCapable=True, LSMinimumSystemVersion=sys.argv[4],
         NSAccessibilityUsageDescription='NightLock temporarily filters keys only during the nightly shield.',
         NightLockBuildID=build_id),f)
 PY
@@ -34,6 +54,12 @@ mkdir -p "$app_dir/Contents/Resources"
 cp "$project_dir/Resources/Localizations.json" "$app_dir/Contents/Resources/Localizations.json"
 /usr/bin/codesign --force --sign - --options runtime "$app_dir"
 /usr/bin/codesign --verify --strict "$app_dir"
+rm -rf -- "$output_dir/NightLock.app"
+mv -- "$app_dir" "$output_dir/NightLock.app"
+app_dir="$output_dir/NightLock.app"
+if (( $# != 0 )); then
+    exit 0
+fi
 /usr/bin/xcrun swiftc -swift-version 5 "$project_dir/Sources/Schedule.swift" \
     "$project_dir/Tests/ScheduleTests.swift" -o "$project_dir/build/schedule-tests"
 "$project_dir/build/schedule-tests"

@@ -8,7 +8,6 @@ import stat
 import struct
 import tempfile
 import threading
-from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import schedule_plan
@@ -93,19 +92,8 @@ def validate_config(config):
 
 
 def night_id(config, now):
-    if config.get('scheduleRevisions'):
-        period = schedule_plan.current_period(config, now)
-        return period[2] if period else None
-    local = datetime.fromtimestamp(now, ZoneInfo(config['timeZone']))
-    minute = local.hour * 60 + local.minute
-    start, end = config['startMinute'], config['endMinute']
-    if start < end:
-        return local.date().isoformat() if start <= minute < end else None
-    if minute >= start:
-        return local.date().isoformat()
-    if minute < end:
-        return (local.date() - timedelta(days=1)).isoformat()
-    return None
+    period = schedule_plan.current_period(config, now)
+    return period[2] if period else None
 
 
 def totp(secret, counter, digits=6):

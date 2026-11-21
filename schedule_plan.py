@@ -1,7 +1,7 @@
-"""Versioned daily schedules; existing intervals survive deferred edits."""
+"""Daily schedules with continuity for restrictions already in progress."""
 import math
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 FIELDS = ('startMinute', 'endMinute', 'timeZone')
 
@@ -12,10 +12,20 @@ def validate_schedule(value):
             raise ValueError('Invalid schedule')
     if value['startMinute'] == value['endMinute']:
         raise ValueError('Start and end must differ')
-    ZoneInfo(value['timeZone'])
+    try:
+        ZoneInfo(value['timeZone'])
+    except (ZoneInfoNotFoundError, TypeError):
+        raise ValueError('Invalid time zone') from None
 
 
 def revisions(config):
+    carryover = config.get('scheduleCarryover')
+    if carryover is not None:
+        if (not isinstance(carryover, list) or len(carryover) != 3
+                or not all(type(value) in (int, float) and math.isfinite(value) for value in carryover[:2])
+                or not 0 <= carryover[0] < carryover[1]
+                or not isinstance(carryover[2], str) or not carryover[2]):
+            raise ValueError('Invalid retained restriction')
     values = [dict((key, config[key]) for key in FIELDS)]
     values[0]['effectiveAt'] = 0
     previous = 0
@@ -39,9 +49,10 @@ def local_time(day, minute, zone):
     return value.astimezone(timezone.utc).astimezone(zone).timestamp()
 
 
-def periods(config, now):
+def periods(config, now, *, include_future=True):
     entries = revisions(config)
-    windows = []
+    carryover = config.get('scheduleCarryover')
+    windows = [carryover] if carryover is not None else []
     for index, entry in enumerate(entries):
         zone = ZoneInfo(entry['timeZone'])
         today = datetime.fromtimestamp(now, zone).date()
@@ -51,7 +62,7 @@ def periods(config, now):
             start = local_time(day, entry['startMinute'], zone)
             end_day = day + timedelta(days=entry['endMinute'] < entry['startMinute'])
             end = local_time(end_day, entry['endMinute'], zone)
-            if entry['effectiveAt'] <= start < limit and end > start:
+            if entry['effectiveAt'] <= start < limit and end > start and (include_future or start <= now):
                 identity = config.get('scheduleBaseIdentity', '') if index == 0 else str(entry['effectiveAt'])
                 key = day.isoformat() + ('@' + identity if identity else '')
                 windows.append([start, end, key])
@@ -59,35 +70,39 @@ def periods(config, now):
     for window in sorted(windows):
         if merged and window[0] <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], window[1])
+            if window is carryover:
+                merged[-1][2] = carryover[2]
         else:
             merged.append(window[:])
     return merged
 
 
-def current_period(config, now):
-    return next((window for window in periods(config, now) if window[0] <= now < window[1]), None)
+def current_period(config, now, *, include_future=True):
+    return next((window for window in periods(config, now, include_future=include_future)
+                 if window[0] <= now < window[1]), None)
 
 
-def edit(config, paused, start, end, zone, now):
+def edit(config, paused, start, end, zone, now, used_night=''):
     selection = dict(startMinute=start, endMinute=end, timeZone=zone)
     validate_schedule(selection)
-    updated = dict(config)
-    if not config.get('scheduleConfigured') and paused:
-        updated.update(selection, scheduleConfigured=True, scheduleRevisions=[])
-        return updated, dict(selection, effectiveAt=now, initial=True)
     active = effective(config, now)
-    today = datetime.fromtimestamp(now, ZoneInfo(active['timeZone'])).date()
-    at = local_time(today + timedelta(days=1), 0, ZoneInfo(active['timeZone']))
-    selected_zone = ZoneInfo(zone)
-    selected_today = datetime.fromtimestamp(now, selected_zone).date()
-    at = max(at, local_time(selected_today + timedelta(days=1), 0, selected_zone))
-    history = [entry for entry in config.get('scheduleRevisions', []) if entry['effectiveAt'] <= now]
-    # Keep a compact base and a week of recent history; intervals are at most one local day.
-    old = [entry for entry in history if entry['effectiveAt'] < now - 8 * 86400]
-    if old:
-        updated.update({key: old[-1][key] for key in FIELDS})
-        updated['scheduleBaseIdentity'] = str(old[-1]['effectiveAt'])
-        history = [entry for entry in history if entry['effectiveAt'] >= now - 8 * 86400]
-    pending = dict(selection, effectiveAt=at)
-    updated.update(scheduleConfigured=True, scheduleRevisions=history + [pending])
-    return updated, dict(pending, initial=False)
+    updated = dict(config, **selection, scheduleConfigured=True, scheduleRevisions=[])
+    updated.pop('scheduleCarryover', None)
+    identity = str(now)
+    if all(active[key] == selection[key] for key in FIELDS):
+        identity = str(active['effectiveAt']) if active['effectiveAt'] else config.get('scheduleBaseIdentity', '')
+    updated['scheduleBaseIdentity'] = identity
+
+    # Only old intervals that have started survive an edit. This excludes future
+    # deferred revisions, even if they would have extended a current restriction.
+    prior = current_period(config, now, include_future=False)
+    if prior and not paused:
+        updated['scheduleCarryover'] = prior
+    elif prior and prior[2] == used_night:
+        selected_period = current_period(updated, now)
+        if selected_period:
+            updated['scheduleCarryover'] = [
+                max(prior[0], selected_period[0]), min(prior[1], selected_period[1]), used_night
+            ]
+
+    return updated, dict(selection, effectiveAt=now)

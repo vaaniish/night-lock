@@ -4,6 +4,7 @@ final class ScheduleDial: NSView {
     var start = 1380
     var end = 480
     var changed: ((Int, Int) -> Void)?
+    var allowsEditing = true { didSet { needsDisplay = true } }
     var selected: CircularTime.Handle = .start
     var tracking: CircularTime.Handle?
     var initial = (1380, 480)
@@ -12,7 +13,7 @@ final class ScheduleDial: NSView {
     private var hoverArea: NSTrackingArea?
     private var hoveredHandle: CircularTime.Handle?
     override var acceptsFirstResponder: Bool { true }
-    override var intrinsicContentSize: NSSize { NSSize(width: 220, height: 220) }
+    override var intrinsicContentSize: NSSize { NSSize(width: 263, height: 263) }
     var center: NSPoint { NSPoint(x: bounds.midX, y: bounds.midY) }
     var radius: CGFloat { min(bounds.width, bounds.height)/2 - 24 }
     func point(_ minute: Int) -> NSPoint {
@@ -41,17 +42,27 @@ final class ScheduleDial: NSView {
     override func mouseExited(with event: NSEvent) { hoveredHandle = nil; needsDisplay = true }
     override func draw(_ dirtyRect: NSRect) {
         let circle = NSBezierPath(ovalIn: NSRect(x: center.x-radius, y: center.y-radius, width: radius*2, height: radius*2))
-        circle.lineWidth = 14; NSColor.quaternaryLabelColor.setStroke(); circle.stroke()
-        let arc = NSBezierPath(); arc.lineWidth = 14; arc.lineCapStyle = .round
+        circle.lineWidth = 18; NSColor.quaternaryLabelColor.setStroke(); circle.stroke()
+        let arc = NSBezierPath(); arc.lineWidth = 18; arc.lineCapStyle = .round
         let a = 90-CGFloat(start)/1440*360
         arc.appendArc(withCenter: center, radius: radius, startAngle: a,
             endAngle: a-CGFloat(CircularTime.wrap(end-start))/1440*360, clockwise: true)
         ShieldDesign.accent.setStroke(); arc.stroke()
+        let ticks = NSBezierPath()
+        ticks.lineWidth = 1
+        for minute in stride(from: 0, to: 1440, by: 30) where !minute.isMultiple(of: 360) {
+            let angle = Double(minute) / 1440 * 2 * .pi
+            let inner = radius + 13
+            let outer = inner + (minute.isMultiple(of: 60) ? 6 : 3)
+            ticks.move(to: NSPoint(x: center.x + sin(angle) * inner, y: center.y + cos(angle) * inner))
+            ticks.line(to: NSPoint(x: center.x + sin(angle) * outer, y: center.y + cos(angle) * outer))
+        }
+        NSColor.tertiaryLabelColor.setStroke(); ticks.stroke()
         for hour in [0, 6, 12, 18] {
             let p = point(hour*60)
             let scale = (radius+18)/radius
             let text = String(format: "%02d", hour) as NSString
-            let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor]
+            let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor]
             let size = text.size(withAttributes: attributes)
             text.draw(at: NSPoint(x: center.x+(p.x-center.x)*scale-size.width/2,
                                   y: center.y+(p.y-center.y)*scale-size.height/2), withAttributes: attributes)
@@ -64,18 +75,18 @@ final class ScheduleDial: NSView {
                 NSBezierPath(ovalIn: NSRect(x: p.x-18, y: p.y-18, width: 36, height: 36)).fill()
             }
             NSColor.windowBackgroundColor.setFill()
-            NSBezierPath(ovalIn: NSRect(x: p.x-12, y: p.y-12, width: 24, height: 24)).fill()
+            NSBezierPath(ovalIn: NSRect(x: p.x-15, y: p.y-15, width: 30, height: 30)).fill()
             NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [ShieldDesign.accent]))?
-                .draw(in: NSRect(x: p.x-7, y: p.y-7, width: 14, height: 14))
+                .draw(in: NSRect(x: p.x-8, y: p.y-8, width: 16, height: 16))
         }
         let duration = CircularTime.wrap(end-start)
         let value = L10n.clock(duration) as NSString
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 26, weight: .semibold), .foregroundColor: NSColor.labelColor]
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 32, weight: .semibold), .foregroundColor: NSColor.labelColor]
         let textSize = value.size(withAttributes: attributes)
         value.draw(at: NSPoint(x: center.x-textSize.width/2, y: center.y-9), withAttributes: attributes)
         let caption = L10n.text("duration") as NSString
-        let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]
+        let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor]
         let size = caption.size(withAttributes: small)
         caption.draw(at: NSPoint(x: center.x-size.width/2, y: center.y+22), withAttributes: small)
         if window?.firstResponder === self {
@@ -84,6 +95,7 @@ final class ScheduleDial: NSView {
         }
     }
     override func mouseDown(with event: NSEvent) {
+        guard allowsEditing else { return }
         let location = convert(event.locationInWindow, from: nil)
         guard abs(distance(location, center)-radius) <= 24 else { return }
         window?.makeFirstResponder(self)
@@ -101,7 +113,7 @@ final class ScheduleDial: NSView {
     override func mouseDragged(with event: NSEvent) { apply(event) }
     override func mouseUp(with event: NSEvent) { apply(event); tracking = nil; mouseMoved(with: event) }
     func apply(_ event: NSEvent) {
-        guard let handle = tracking else { return }
+        guard allowsEditing, let handle = tracking else { return }
         let at = CircularTime.minute(at: convert(event.locationInWindow, from: nil), center: center,
                                      step: event.modifierFlags.contains(.option) ? 1 : 5)
         totalShift += CircularTime.delta(from: previousMinute, to: at); previousMinute = at
@@ -109,6 +121,7 @@ final class ScheduleDial: NSView {
         start = value.0; end = value.1; publish()
     }
     override func keyDown(with event: NSEvent) {
+        guard allowsEditing else { return }
         let step = event.modifierFlags.contains(.option) ? 1 : 5
         switch event.keyCode {
         case 123, 125: adjust(-step)
@@ -118,6 +131,7 @@ final class ScheduleDial: NSView {
         }
     }
     func adjust(_ amount: Int) {
+        guard allowsEditing else { return }
         if selected == .start { start = CircularTime.wrap(start+amount) } else { end = CircularTime.wrap(end+amount) }
         publish()
     }

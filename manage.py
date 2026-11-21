@@ -3,7 +3,6 @@
 import argparse
 import base64
 from contextlib import contextmanager
-import fcntl
 import getpass
 import json
 import os
@@ -13,7 +12,6 @@ import pwd
 import re
 import secrets
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -238,12 +236,14 @@ def wait_job(label):
 
 def activate(mode='production', duration=60, sleep_enabled=True, display=None, quiet=False):
     require_root()
-    value = config()
+    with pairing_lock(False):
+        return start_protection(config(), mode, duration, sleep_enabled, display, quiet)
+
+
+def start_protection(value, mode='production', duration=60, sleep_enabled=True, display=None, quiet=False):
     uid = value['targetUID']
     if loaded('system/' + core.SERVICE):
         raise SystemExit('Already running. Stop the current test before starting another mode.')
-    if mode == 'production' and not (core.STATE_DIR / 'secret.json').exists():
-        raise SystemExit('Pair the father\'s authenticator first: manage.py pair')
     if mode != 'control' and not probe(uid):
         raise SystemExit('macOS не разрешает NightLock фильтровать клавиатуру. Включите NightLock в «Универсальном доступе»; защита не запущена.')
     if mode != 'production' and not 30 <= duration <= 3600:
@@ -265,10 +265,10 @@ def activate(mode='production', duration=60, sleep_enabled=True, display=None, q
         state['testAllowedUntil'] = 0
     # Explicit activation preserves this night's consumed extension and previous code counters.
     core.Policy(value, state=state)
-    core.atomic_json(core.CONFIG, value, 0o644)
-    core.atomic_json(core.STATE_DIR / 'state.json', state)
-    runtime.public_state(value, False)
     try:
+        core.atomic_json(core.CONFIG, value, 0o644)
+        core.atomic_json(core.STATE_DIR / 'state.json', state)
+        runtime.public_state(value, False)
         write_plist(AGENT_PLIST, agent_plist(mode))
         if mode != 'production':
             guard = dict(Label=core.ROLLBACK, RunAtLoad=True, KeepAlive={'SuccessfulExit': False},
@@ -312,6 +312,7 @@ def prepare_test():
     value.update(startMinute=selected['startMinute'], endMinute=selected['endMinute'],
                  timeZone='Etc/GMT-3', scheduleConfigured=True, scheduleRevisions=[])
     value.pop('scheduleBaseIdentity', None)
+    value.pop('scheduleCarryover', None)
     value.pop('testDisplaySchedule', None)
     value.pop('testSleepEnabled', None)
     core.validate_config(value)
@@ -338,17 +339,30 @@ def stop(uid=None):
     print('Fully stopped: input released, GUI and service unloaded, autostart disabled.')
 
 
-def save_schedule(start, end, zone, uid):
+def save_schedule(start, end, zone, uid, *, start_now=False):
     require_root()
-    value = config()
-    if value['targetUID'] != uid:
-        raise ValueError('Wrong target account')
-    state = json.loads(core.read_secure(core.STATE_DIR / 'state.json', private=True))
-    marker = json.loads(core.read_secure(core.RUNTIME))
-    updated, selection = schedule_plan.edit(value, state['paused'] and marker['paused'], start, end, zone, time.time())
-    core.validate_config(updated)
-    core.atomic_json(core.CONFIG, updated, 0o644)
-    print(json.dumps(selection))
+    with pairing_lock(False):
+        value = config()
+        if value['targetUID'] != uid:
+            raise ValueError('Wrong target account')
+        state = json.loads(core.read_secure(core.STATE_DIR / 'state.json', private=True))
+        marker = json.loads(core.read_secure(core.RUNTIME))
+        protection = 'paused'
+        if not (state['paused'] or marker['paused']):
+            protection = 'production' if value['mode'] == 'production' else 'test'
+
+        running = start_now and loaded('system/' + core.SERVICE)
+        if running and protection != 'production':
+            raise SystemExit('Stop the current test or wait for protection to finish stopping.')
+        updated, selection = schedule_plan.edit(
+            value, protection != 'production', start, end, zone, time.time(), state['usedNight'])
+        core.validate_config(updated)
+        if start_now and not running:
+            start_protection(updated, quiet=True)
+            protection = 'production'
+        else:
+            core.atomic_json(core.CONFIG, updated, 0o644)
+    print(json.dumps(dict(selection, ok=True, protection=protection)))
 
 
 PAIR_ERRORS = {
@@ -368,19 +382,11 @@ def pairing_error(token, gui):
 
 @contextmanager
 def pairing_lock(gui):
-    path = core.STATE_DIR / 'pairing.lock'
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            raise ValueError('Unsafe pairing lock')
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            pairing_error('pair_busy', gui)
-        yield
-    finally:
-        os.close(fd)
+        with runtime.pairing_lock():
+            yield
+    except BlockingIOError:
+        pairing_error('pair_busy', gui)
 
 
 def verify_pairing_available(gui, wait_for_test_stop=False):
@@ -406,7 +412,7 @@ def pairing_code(uri, gui, language):
     if gui:
         arguments.append(language)
     else:
-        print('The father should scan the QR in Google Authenticator. It is not saved as an image.')
+        print('Scan the QR in Google Authenticator.')
     try:
         result = subprocess.run(arguments, input=uri.encode(), stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, timeout=600)
@@ -421,7 +427,7 @@ def pairing_code(uri, gui, language):
         if not re.fullmatch(rb'[0-9]{6}', value):
             pairing_error('pair_invalid_code', gui)
         return value.decode('ascii')
-    return getpass.getpass('Enter a current code from the father\'s phone: ').strip()
+    return getpass.getpass('Enter the current Google Authenticator code: ').strip()
 
 
 def pair(gui=False, language='ru'):
@@ -497,6 +503,7 @@ def main():
     schedule.add_argument('--end-minute', type=int, required=True)
     schedule.add_argument('--time-zone', required=True)
     schedule.add_argument('--target-uid', type=int, required=True)
+    schedule.add_argument('--activate', action='store_true')
     pairing = commands.add_parser('pair')
     pairing.add_argument('--gui', action='store_true')
     pairing.add_argument('--language', choices=PAIR_LANGUAGES, default='ru')
@@ -516,7 +523,9 @@ def main():
         selected = dict(startMinute=options.start_minute, endMinute=options.end_minute, timeZone=options.time_zone)
         value = activate('shield', options.duration, sleep_enabled=False, display=selected, quiet=True)
         print(json.dumps(dict(ok=True, testUntil=value['testUntil'])))
-    elif options.command == 'schedule': save_schedule(options.start_minute, options.end_minute, options.time_zone, options.target_uid)
+    elif options.command == 'schedule':
+        save_schedule(options.start_minute, options.end_minute, options.time_zone, options.target_uid,
+                      start_now=options.activate)
     elif options.command == 'check-permissions': sys.exit(0 if check_permissions() else 2)
     elif options.command == 'request-permissions': request_permissions()
     elif options.command == 'stop': stop(options.target_uid)
@@ -524,7 +533,7 @@ def main():
     elif options.command == 'status': status()
     else:
         print('Plan only: preserve admin rights; 23:00–08:00 Moscow; one free 15-minute extension per night.')
-        print('Father code fully stops protection until explicit activation. Control test needs no pairing.')
+        print('An Authenticator code fully stops protection until explicit activation. Control test needs no pairing.')
         print('No services, power changes, or keyboard filters started.')
 
 

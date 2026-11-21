@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+
+exec /usr/bin/python3 -BI "$(dirname -- "$0")/package_install.py" postinstall "$3"

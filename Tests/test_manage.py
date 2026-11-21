@@ -1,5 +1,6 @@
 from contextlib import ExitStack, redirect_stdout
 import base64
+from datetime import datetime
 import io
 from pathlib import Path
 import json
@@ -265,6 +266,7 @@ class ManagementTests(unittest.TestCase):
 
     def test_rejected_permission_probe_cannot_write_active_state(self):
         with mock.patch.object(manage, 'require_root'), \
+             mock.patch.object(manage, 'pairing_lock'), \
              mock.patch.object(manage, 'config', return_value=core.default_config(501)), \
              mock.patch.object(manage, 'loaded', return_value=False), \
              mock.patch.object(manage, 'probe', return_value=False), \
@@ -275,11 +277,12 @@ class ManagementTests(unittest.TestCase):
     def test_control_test_does_not_require_pairing_or_keyboard_permissions(self):
         # The permission probe must be skipped; subsequent missing state is a deliberate fixture boundary.
         with mock.patch.object(manage, 'require_root'), \
+             mock.patch.object(manage, 'pairing_lock'), \
              mock.patch.object(manage, 'config', return_value=core.default_config(501)), \
              mock.patch.object(manage, 'loaded', return_value=False), \
              mock.patch.object(manage, 'probe') as probe, \
              mock.patch.object(core, 'read_secure', side_effect=OSError('fixture boundary')):
-            with self.assertRaises(OSError): manage.activate('control', 60)
+            with self.assertRaisesRegex(OSError, 'fixture boundary'): manage.activate('control', 60)
             probe.assert_not_called()
 
     def test_persistent_pause_is_published_even_with_damaged_private_state(self):
@@ -318,6 +321,7 @@ class ManagementTests(unittest.TestCase):
                 raise RuntimeError('bootstrap failed')
             return subprocess.CompletedProcess(arguments, 0, b'', b'')
         with mock.patch.object(manage, 'require_root'), \
+             mock.patch.object(manage, 'pairing_lock'), \
              mock.patch.object(manage, 'config', return_value=core.default_config(501)), \
              mock.patch.object(manage, 'loaded', return_value=False), \
              mock.patch.object(core, 'read_secure', return_value=json.dumps(core.default_state())), \
@@ -358,6 +362,7 @@ class ImmediateTestManagementTests(unittest.TestCase):
 
     def activate_fixture(self, mode, initial, display=None, duration=60):
         with mock.patch.object(manage,'require_root'), \
+             mock.patch.object(manage,'pairing_lock'), \
              mock.patch.object(manage,'config',return_value=initial), \
              mock.patch.object(manage,'loaded',return_value=False), \
              mock.patch.object(manage,'probe',return_value=True), \
@@ -402,6 +407,100 @@ class ImmediateTestManagementTests(unittest.TestCase):
         result=self.activate_fixture('production',value)
         self.assertNotIn('testSleepEnabled',result)
         self.assertNotIn('testDisplaySchedule',result)
+
+
+class ScheduleActivationTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        folder = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.config_file = folder / 'config.json'
+        self.state_file = folder / 'state.json'
+        self.marker = folder / 'runtime.json'
+        self.initial = core.default_config(501)
+        self.now = datetime.fromisoformat('2026-11-18T13:01:00+03:00').timestamp()
+        core.atomic_json(self.config_file, self.initial, 0o644)
+        core.atomic_json(self.state_file, core.default_state())
+        self.stack.enter_context(mock.patch.object(core, 'CONFIG', self.config_file))
+        self.stack.enter_context(mock.patch.object(core, 'STATE_DIR', folder))
+        self.stack.enter_context(mock.patch.object(core, 'RUNTIME', self.marker))
+        runtime.public_state(self.initial, True)
+        secure_read = core.read_secure
+        self.stack.enter_context(mock.patch.object(core, 'read_secure', side_effect=lambda path, private=False:
+            secure_read(path, private=private, owner=os.geteuid())))
+        self.stack.enter_context(mock.patch.object(manage, 'require_root'))
+        self.stack.enter_context(mock.patch.object(manage.time, 'time', return_value=self.now))
+        self.stack.enter_context(mock.patch.object(runtime, 'boot_session_id', return_value='boot-A'))
+        self.loaded = self.stack.enter_context(mock.patch.object(manage, 'loaded', return_value=False))
+        self.probe = self.stack.enter_context(mock.patch.object(manage, 'probe', return_value=True))
+        self.launchd = self.stack.enter_context(mock.patch.object(manage, 'call'))
+        self.stack.enter_context(mock.patch.object(manage, 'write_plist'))
+        self.stack.enter_context(mock.patch.object(manage, 'wait_job'))
+
+    def run_schedule(self, activate=True):
+        arguments = ['manage.py', 'schedule', '--start-minute', '780', '--end-minute', '1140',
+                     '--time-zone', 'Europe/Moscow', '--target-uid', '501']
+        if activate:
+            arguments.append('--activate')
+        with mock.patch.object(manage.sys, 'argv', arguments), redirect_stdout(io.StringIO()) as output:
+            manage.main()
+        return json.loads(output.getvalue())
+
+    def test_schedule_save_updates_config_without_starting_protection(self):
+        result = self.run_schedule(activate=False)
+        self.assertEqual(result, dict(ok=True, startMinute=780, endMinute=1140, timeZone='Europe/Moscow',
+            effectiveAt=self.now, protection='paused'))
+        config = json.loads(self.config_file.read_text())
+        self.assertEqual(config['startMinute'], 780)
+        self.assertEqual(config['generation'], self.initial['generation'])
+        self.assertTrue(json.loads(self.marker.read_text())['paused'])
+        self.probe.assert_not_called()
+        self.launchd.assert_not_called()
+
+    def test_schedule_activate_starts_unpaired_and_enforces_current_interval(self):
+        self.assertFalse((self.state_file.parent / 'secret.json').exists())
+        result = self.run_schedule()
+        self.assertEqual(result, dict(ok=True, startMinute=780, endMinute=1140, timeZone='Europe/Moscow',
+            effectiveAt=self.now, protection='production'))
+        config, state = map(lambda path: json.loads(path.read_text()), (self.config_file, self.state_file))
+        self.assertNotEqual(config['generation'], self.initial['generation'])
+        self.assertTrue(core.Policy(config, state=state).blocked(self.now))
+        self.probe.assert_called_once_with(501)
+
+    def test_already_running_production_applies_schedule_without_reactivation(self):
+        self.loaded.return_value = True
+        armed = dict(self.initial, generation='existing')
+        core.atomic_json(self.config_file, armed, 0o644)
+        core.atomic_json(self.state_file, dict(core.default_state(), paused=False, lastCounter=43))
+        runtime.public_state(armed, False)
+        result = self.run_schedule()
+        self.assertEqual(result['protection'], 'production')
+        config = json.loads(self.config_file.read_text())
+        state = json.loads(self.state_file.read_text())
+        self.assertEqual(config['generation'], 'existing')
+        self.assertEqual(state['lastCounter'], 43)
+        self.assertTrue(core.Policy(config, state=state).blocked(self.now))
+        self.probe.assert_not_called()
+        self.launchd.assert_not_called()
+
+    def test_running_test_rejects_activation_without_editing(self):
+        self.loaded.return_value = True
+        testing = dict(self.initial, mode='shield', generation='test', testUntil=self.now + 60)
+        core.atomic_json(self.config_file, testing, 0o644)
+        core.atomic_json(self.state_file, dict(core.default_state(), paused=False))
+        runtime.public_state(testing, False)
+        with self.assertRaises(SystemExit):
+            self.run_schedule()
+        self.assertEqual(json.loads(self.config_file.read_text()), testing)
+        self.launchd.assert_not_called()
+
+    def test_permission_preflight_failure_keeps_previous_configuration_paused(self):
+        self.probe.return_value = False
+        with self.assertRaisesRegex(SystemExit, 'macOS'):
+            self.run_schedule()
+        self.assertEqual(json.loads(self.config_file.read_text()), self.initial)
+        self.assertTrue(json.loads(self.marker.read_text())['paused'])
+        self.launchd.assert_not_called()
 
 
 if __name__ == '__main__': unittest.main()

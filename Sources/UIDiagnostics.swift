@@ -201,18 +201,24 @@ enum UIDiagnostics {
         precondition(PairingSetup.resultKey(status: 0, output: "pair_success\n", error: "") == "pairDone")
         precondition(PairingSetup.resultKey(status: 1, output: "", error: "pair_already_configured") == "pairAlready")
 
-        var opened = false
         let conf = Configuration(version: 2, targetUID: getuid(), startMinute: 1380,
-            endMinute: 480, timeZone: "Europe/Moscow", mode: "shield",
-            testUntil: Date().timeIntervalSince1970 + 60, generation: "offscreen-pairing-check")
-        var allowPause = false
+            endMinute: 480, timeZone: "Europe/Moscow", mode: "production",
+            testUntil: 0, generation: "offscreen-pairing-check")
         let agent = Agent(configuration: conf, exchange: { value in
-            precondition(value["command"] as? String == "test_stop")
-            return try reply(["ok": true, "paused": allowPause])
-        }, openPairing: { opened = true }, terminate: {})
+            switch value["command"] as? String {
+            case "shield_pair_begin":
+                return try reply(["ok": true, "pairingUri": dummy, "pairingExpiresIn": 120])
+            case "shield_pair_cancel":
+                return try reply(["ok": true])
+            case "shield_pair_confirm":
+                precondition(value["code"] as? String == "012345")
+                return try reply(["ok": true, "paused": false, "blocked": true, "paired": true])
+            default: preconditionFailure("Unexpected pairing request")
+            }
+        }, terminate: { preconditionFailure("Pairing must keep the shield active") })
         let compact = ShieldWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
             styleMask: .borderless, backing: .buffered, defer: false)
-        agent.latest = try reply(["ok": true, "paired": false])
+        agent.latest = try reply(["ok": true, "paired": false, "blocked": true])
         agent.buildContent(compact)
         let shield = compact.contentView!
         shield.layoutSubtreeIfNeeded()
@@ -224,13 +230,17 @@ enum UIDiagnostics {
         precondition(hit === shortcut || hit?.isDescendant(of: shortcut) == true, "Pairing shortcut is obscured")
         shortcut.performClick(nil)
         wait { !agent.acting }
-        precondition(!opened, "Setup requires acknowledgement that the test stopped")
-        allowPause = true
-        agent.latest = try reply(["ok": true, "paired": false])
+        precondition(agent.pairingOverlay != nil)
+        agent.pairingOverlay?.closeButton.performClick(nil)
+        wait { !agent.acting }
+        precondition(agent.pairingOverlay == nil)
         shortcut.performClick(nil)
         wait { !agent.acting }
-        precondition(opened)
-        print("PASS: QR rendering, six-digit confirmation, cancellation and test-only setup handoff")
+        precondition(agent.pairingOverlay != nil)
+        for digit in "012345" { agent.appendDigit(String(digit)) }
+        wait { !agent.acting }
+        precondition(agent.pairingOverlay == nil && agent.latest?.paired == true && !agent.quitting)
+        print("PASS: QR rendering, six-digit confirmation and cancellation on the production shield")
     }
 
     static func dashboardChecks() throws {
@@ -256,7 +266,7 @@ enum UIDiagnostics {
             precondition(controller.setupSurface == nil, "Completed onboarding was shown again")
             precondition(!window.styleMask.contains(.resizable))
             precondition(window.minSize == window.maxSize)
-            precondition(controller.save.title == L10n.text("save"))
+            precondition(controller.save.title == L10n.text("applySchedule"))
             precondition(controller.testDuration.numberOfItems == 2)
             precondition(controller.accentPicker.numberOfItems == InterfaceAccent.allCases.count)
             precondition(controller.accentPicker.selectedItem?.representedObject as? String == accent.rawValue)
@@ -267,8 +277,14 @@ enum UIDiagnostics {
             let testFrame = controller.testButton.convert(controller.testButton.bounds, to: content)
             precondition(content.bounds.contains(testFrame), "Test button was clipped")
             precondition(content.hitTest(NSPoint(x: testFrame.midX, y: testFrame.midY)) === controller.testButton)
+            let startFrame = controller.startNowButton.convert(controller.startNowButton.bounds, to: content)
+            precondition(content.bounds.contains(startFrame), "Start now must fit in the protection card")
+            controller.showApplyFeedback("allApplied", color: ShieldDesign.accent)
+            content.layoutSubtreeIfNeeded()
+            precondition(!controller.applyFeedback.isHidden && controller.applyFeedback.font!.pointSize >= 16)
             controller.dial.adjust(5)
-            precondition(controller.minute(controller.start) == controller.dial.start)
+            precondition(controller.start.stringValue == L10n.clock(controller.dial.start) && !controller.start.isEditable)
+            precondition(controller.applyFeedback.isHidden)
             let draft = NightSchedule(startMinute: 1045, endMinute: 420, timeZone: "Asia/Tokyo")
             controller.buildContent(window, selection: draft)
             let actual = controller.currentSelection()
@@ -282,7 +298,8 @@ enum UIDiagnostics {
             let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: destination, modifierFlags: [], timestamp: 1,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
             dial.mouseDown(with: down); dial.mouseDragged(with: drag)
-            precondition(controller.minute(controller.start) == 1080 && controller.minute(controller.end) == draft.endMinute,
+            precondition(controller.currentSelection().startMinute == 1080 &&
+                         controller.currentSelection().endMinute == draft.endMinute,
                          "Dragging a handle did not update the time field")
             var config = Configuration(version: 2, targetUID: getuid(), startMinute: 1380, endMinute: 480,
                 timeZone: "Etc/GMT-3", mode: "shield", testUntil: 600, generation: "compact-check")

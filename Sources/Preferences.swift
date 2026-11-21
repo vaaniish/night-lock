@@ -1,5 +1,13 @@
 import AppKit
 
+enum DistributionSettings {
+    #if NIGHTLOCK_RELEASE
+    static let testControlsEnabled = false
+    #else
+    static let testControlsEnabled = true
+    #endif
+}
+
 enum InterfaceAccent: String, CaseIterable {
     case mint, blue, violet, amber, coral, graphite
 

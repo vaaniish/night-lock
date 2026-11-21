@@ -1,8 +1,15 @@
 """Authenticated local IPC, sleep enforcement, and durable shutdown."""
+import base64
+from contextlib import contextmanager
 import ctypes
+from dataclasses import dataclass
+import fcntl
+import hmac
 import json
 import logging
+import math
 import os
+import secrets
 import socket
 import socketserver
 import stat
@@ -13,6 +20,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 import core
 
@@ -123,6 +131,39 @@ def agent_peer(connection):
         return False
 
 
+def console_uid():
+    return os.stat('/dev/console').st_uid
+
+
+@contextmanager
+def pairing_lock():
+    """Serialize pairing writes with the standalone administrative setup."""
+    path = core.STATE_DIR / 'pairing.lock'
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError('Unsafe pairing lock')
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+PAIRING_LIFETIME = 120
+PAIRING_WINDOW = 300
+PAIRING_START_LIMIT = 3
+PAIRING_ATTEMPT_LIMIT = 5
+
+
+@dataclass
+class ShieldEnrollment:
+    secret: bytes
+    expires: float
+    attempts: int = 0
+    next_attempt: float = 0
+
+
 class Controller:
     def __init__(self, policy, publish=None, finish=None, execute=run, boot_resume=False):
         self.policy = policy
@@ -147,6 +188,10 @@ class Controller:
         self.readiness_since = None
         self.was_ready = False
         self.config_checked = 0
+        self.enrollment = None
+        self.pairing_starts = []
+        self.pairing_grace_night = None
+        self.pairing_grace_until = 0
 
     def reload_config(self, mono):
         if mono - self.config_checked < 1:
@@ -172,6 +217,7 @@ class Controller:
             except OSError:
                 logging.error('Pause marker could not be saved; forcing immediate stop')
             self.stopping = True
+            self.enrollment = None
             self.sleep_pending = False
             self.manual_sleep = False
             self.finish()
@@ -183,6 +229,7 @@ class Controller:
                 return dict(ok=False, error='not_blocked')
             if not (mono - self.health['at'] < 1.5 and self.health['unlocked'] and self.health['ready']):
                 return dict(ok=False, error='input_unavailable')
+            self.enrollment = None
             self.manual_sleep = True
             self.sleep_error = False
             self.sleep_pending = True
@@ -211,6 +258,8 @@ class Controller:
         with self.lock:
             self.health = dict(at=now_mono, unlocked=data.get('unlocked') is True,
                                ready=data.get('ready') is True)
+            if not (self.health['unlocked'] and self.health['ready']) or data.get('woke') is True:
+                self.enrollment = None
             if data.get('woke') is True:
                 self.deadline = None
                 self.sleep_pending = False
@@ -229,14 +278,96 @@ class Controller:
                             testSleepEnabled=self.policy.config.get('testSleepEnabled', True))
             return response
 
+    def pairing_available(self, now, mono):
+        return (not self.stopping and self.policy.secret is None and self.policy.blocked(now)
+                and not self.sleep_pending and mono - self.health['at'] < 1.5
+                and self.health['unlocked'] and self.health['ready'])
+
+    def shield_pair(self, command, code, now, mono):
+        # Handler authorizes the peer and holds the controller lock for this operation.
+        if not self.pairing_available(now, mono) or console_uid() != self.policy.config['targetUID']:
+            self.enrollment = None
+            return dict(ok=False, error='pairing_unavailable')
+        if self.enrollment is not None and mono >= self.enrollment.expires:
+            self.enrollment = None
+        if command == 'shield_pair_cancel':
+            self.enrollment = None
+            return dict(ok=True)
+        secret_file = core.STATE_DIR / 'secret.json'
+        try:
+            with pairing_lock():
+                if os.path.lexists(secret_file):
+                    self.enrollment = None
+                    return dict(ok=False, error='pairing_unavailable')
+                if command == 'shield_pair_begin':
+                    return self.begin_enrollment(now, mono)
+                return self.confirm_enrollment(code, now, mono, secret_file)
+        except BlockingIOError:
+            return dict(ok=False, error='pairing_busy')
+        except (OSError, ValueError):
+            return dict(ok=False, error='pairing_failed')
+
+    def begin_enrollment(self, now, mono):
+        if self.enrollment is None:
+            self.pairing_starts = [started for started in self.pairing_starts if started > mono - PAIRING_WINDOW]
+            if len(self.pairing_starts) >= PAIRING_START_LIMIT:
+                retry_after = math.ceil(self.pairing_starts[0] + PAIRING_WINDOW - mono)
+                return dict(ok=False, error='pairing_rate_limited', retryAfter=retry_after)
+            self.pairing_starts.append(mono)
+            self.enrollment = ShieldEnrollment(secrets.token_bytes(20), mono + PAIRING_LIFETIME)
+            night = self.policy.current_night(now)
+            if self.pairing_grace_night != night:
+                self.pairing_grace_night = night
+                self.pairing_grace_until = self.enrollment.expires
+        encoded = base64.b32encode(self.enrollment.secret).decode('ascii')
+        uri = 'otpauth://totp/' + quote('NightLock:Mac', safe='') + '?' + urlencode(
+            dict(secret=encoded, issuer='NightLock', algorithm='SHA1', digits=6, period=30))
+        return dict(ok=True, pairingUri=uri, pairingExpiresIn=self.enrollment.expires - mono)
+
+    def confirm_enrollment(self, code, now, mono, secret_file):
+        enrollment = self.enrollment
+        if enrollment is None:
+            return dict(ok=False, error='pairing_expired')
+        if mono < enrollment.next_attempt:
+            return dict(ok=False, error='pairing_rate_limited', retryAfter=1)
+        enrollment.attempts += 1
+        enrollment.next_attempt = mono + 1
+        counter = int(now // 30)
+        matched = None
+        if isinstance(code, str) and len(code) == 6 and code.isascii() and code.isdecimal():
+            matched = next((value for value in (counter, counter - 1, counter + 1)
+                            if value >= 0 and hmac.compare_digest(core.totp(enrollment.secret, value), code)), None)
+        if matched is None:
+            if enrollment.attempts >= PAIRING_ATTEMPT_LIMIT:
+                self.enrollment = None
+                return dict(ok=False, error='pairing_attempts_exhausted')
+            return dict(ok=False, error='pairing_invalid_code')
+        encoded = base64.b32encode(enrollment.secret).decode('ascii')
+        # Consume the confirmation counter before the new secret becomes active.
+        self.policy.commit(dict(lastCounter=matched, failures=[]))
+        try:
+            core.atomic_json(secret_file, dict(secret=encoded))
+        except OSError:
+            # A write may have replaced the file before a directory sync failed.
+            if json.loads(core.read_secure(secret_file, private=True, owner=os.geteuid())) != dict(secret=encoded):
+                raise
+        self.policy.secret = enrollment.secret
+        self.enrollment = None
+        return self.status(now, mono)
+
     def tick(self, now, mono, console_uid):
         with self.lock:
+            if self.enrollment is not None and (mono >= self.enrollment.expires
+                    or not self.pairing_available(now, mono)
+                    or console_uid != self.policy.config['targetUID']):
+                self.enrollment = None
             if self.policy.expired(now):
                 self.shutdown('test_timeout')
                 return
             if self.stopping or self.policy.state['paused']:
                 return
             if self.last_wall is not None and (now - self.last_wall) - (mono - self.last_mono) > 1:
+                self.enrollment = None
                 self.deadline = None
                 self.sleep_pending = False
                 self.manual_sleep = False
@@ -288,6 +419,9 @@ class Controller:
                 return
             if self.deadline is None:
                 self.deadline = mono + 20
+            if healthy and self.enrollment is not None and mono < self.pairing_grace_until:
+                # Keep the normal pre-sleep notification while limiting deferral to the first QR's deadline.
+                self.deadline = max(self.deadline, min(mono + 0.5, self.pairing_grace_until))
             # AppKit activation is asynchronous. Let the new shield become foreground
             # before treating its very first heartbeat as a broken filter.
             if not healthy and not self.sleep_pending and (self.was_ready or mono - self.readiness_since >= 2):
@@ -337,7 +471,8 @@ class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         try:
             self.connection.settimeout(1)
-            if peer_uid(self.connection) not in (0, self.server.controller.policy.config['targetUID']):
+            uid = peer_uid(self.connection)
+            if uid not in (0, self.server.controller.policy.config['targetUID']):
                 return
             line = self.rfile.readline(513)
             if len(line) > 512 or not line.endswith(b'\n'):
@@ -345,9 +480,10 @@ class Handler(socketserver.StreamRequestHandler):
             data = json.loads(line)
             if not isinstance(data, dict):
                 return
-            controller, now, mono = self.server.controller, time.time(), time.monotonic()
+            controller = self.server.controller
             # Serialize the entire decision with sleep and pause transitions.
             with controller.lock:
+                now, mono = time.time(), time.monotonic()
                 command = data.get('command')
                 if command == 'status':
                     if data.get('agent') is True and agent_peer(self.connection):
@@ -355,6 +491,13 @@ class Handler(socketserver.StreamRequestHandler):
                     result = controller.status(now, mono)
                 elif command == 'extend':
                     result = controller.policy.extend(now)
+                    if result.get('ok'):
+                        controller.enrollment = None
+                elif command in ('shield_pair_begin', 'shield_pair_confirm', 'shield_pair_cancel'):
+                    if uid == controller.policy.config['targetUID'] and agent_peer(self.connection):
+                        result = controller.shield_pair(command, data.get('code'), now, mono)
+                    else:
+                        result = dict(ok=False, error='untrusted_client')
                 elif command == 'sleep_now':
                     result = controller.request_sleep(now, mono) if agent_peer(self.connection) else dict(ok=False, error='untrusted_client')
                 elif command == 'redeem':
@@ -403,7 +546,7 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 def watchdog(controller):
     while True:
         try:
-            uid = os.stat('/dev/console').st_uid
+            uid = console_uid()
             controller.reload_config(time.monotonic())
             controller.tick(time.time(), time.monotonic(), uid)
             if uid == controller.policy.config['targetUID']:
