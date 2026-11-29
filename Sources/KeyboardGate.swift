@@ -9,6 +9,7 @@ final class KeyboardGate {
     var source: CFRunLoopSource?
     var digit: ((String) -> Void)?
     var erase: (() -> Void)?
+    var paste: (() -> Void)?
     var failed: (() -> Void)?
     var pointerAllowed: ((CGPoint) -> Bool)?
     var trackingClick = false
@@ -19,6 +20,7 @@ final class KeyboardGate {
         18: "1", 19: "2", 20: "3", 21: "4", 23: "5", 22: "6", 26: "7", 28: "8", 25: "9", 29: "0",
         82: "0", 83: "1", 84: "2", 85: "3", 86: "4", 87: "5", 88: "6", 89: "7", 91: "8", 92: "9"
     ]
+    private static let vKeyCode: Int64 = 9
 
     static func mask() -> CGEventMask {
         (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
@@ -28,7 +30,12 @@ final class KeyboardGate {
                 .reduce(0) { $0 | (1 << $1.rawValue) }
     }
 
-    func handleKeyDown(code: Int64, flags: CGEventFlags) {
+    func handleKeyDown(code: Int64, flags: CGEventFlags, isRepeat: Bool = false) {
+        let modifiers = flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift, .maskSecondaryFn])
+        if code == Self.vKeyCode && modifiers == .maskControl {
+            if !isRepeat { paste?() }
+            return
+        }
         guard flags.intersection([.maskCommand, .maskAlternate, .maskControl]).isEmpty else { return }
         if let value = Self.digitCodes[code] { digit?(value) }
         else if code == 51 { erase?() }
@@ -75,7 +82,8 @@ final class KeyboardGate {
                     return gate.allowsPointer(type, at: event.location) ? Unmanaged.passUnretained(event) : nil
                 }
                 if type == .keyDown {
-                    gate.handleKeyDown(code: event.getIntegerValueField(.keyboardEventKeycode), flags: event.flags)
+                    gate.handleKeyDown(code: event.getIntegerValueField(.keyboardEventKeycode), flags: event.flags,
+                                       isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
                 }
                 return nil
             }, userInfo: reference)

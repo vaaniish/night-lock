@@ -1,9 +1,5 @@
 #!/bin/bash
 set -euo pipefail
 
-if ! /usr/bin/xcode-select -p >/dev/null 2>&1 || ! /usr/bin/xcrun --find python3 >/dev/null 2>&1; then
-    printf 'NightLock requires Apple Command Line Tools or Xcode. Install the tools with xcode-select --install and rerun this package.\n' >&2
-    exit 1
-fi
-
-exec /usr/bin/python3 -BI "$(dirname -- "$0")/package_install.py" preinstall "$3"
+script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
+exec "$script_dir/build/python/bin/python3" -BI "$script_dir/package_install.py" preinstall "$3"

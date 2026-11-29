@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 
 let installPath = "/Library/Application Support/NightLock"
+let installedPython = installPath + "/python/bin/python3"
 let socketPath = "/var/run/night-lock.sock"
 
 struct Configuration: Decodable {
@@ -18,6 +19,7 @@ struct Configuration: Decodable {
     let generation: String
     var scheduleRevisions: [ScheduleRevision]? = nil
     var scheduleConfigured: Bool? = nil
+    var serviceAutoStart: Bool? = nil
     var testSleepEnabled: Bool? = nil
     var testDisplaySchedule: NightSchedule? = nil
     var shieldSchedule: NightSchedule {
@@ -41,6 +43,7 @@ struct Marker: Decodable {
     let generation: String
     let mode: String
     let testUntil: Double
+    var reason: String? = nil
 }
 
 struct Reply: Decodable {
@@ -52,6 +55,7 @@ struct Reply: Decodable {
     let paired: Bool?
     let retryAfter: Int?
     let sleepIn: Double?
+    let automaticSleep: Bool?
     let sleepPending: Bool?
     let error: String?
     let timeZone: String?
@@ -61,6 +65,7 @@ struct Reply: Decodable {
     let sleepError: Bool?
     let pairingUri: String?
     let pairingExpiresIn: Double?
+    let redeemed: Bool?
 }
 
 enum LocalError: Error { case configuration, connection, untrustedServer, response }
@@ -145,6 +150,104 @@ final class ShieldWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
+private final class SolarPlanetButton: NSButton {
+    let planet: ASCIIPlanetaryMotion.Planet
+
+    init(planet: ASCIIPlanetaryMotion.Planet) {
+        self.planet = planet
+        super.init(frame: .zero)
+        let key = "solarPlanet-\(planet.rawValue)"
+        identifier = NSUserInterfaceItemIdentifier("l10n.\(key)")
+        title = L10n.text(key)
+        isBordered = false
+        focusRingType = .none
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {}
+}
+
+/// The native targets follow the rendered disks. The shield's regular controls
+/// take priority in places where the scene passes under them.
+private final class SolarPlanetControls: NSView {
+    private weak var backdrop: ShieldBackdrop?
+    private let canInteract: () -> Bool
+    private let reservedViews: [NSView]
+    private let targets = ASCIIPlanetaryMotion.Planet.allCases.map(SolarPlanetButton.init(planet:))
+
+    init(backdrop: ShieldBackdrop, reservedViews: [NSView], canInteract: @escaping () -> Bool) {
+        self.backdrop = backdrop
+        self.reservedViews = reservedViews
+        self.canInteract = canInteract
+        super.init(frame: backdrop.bounds)
+        autoresizingMask = [.width, .height]
+        for target in targets {
+            target.target = self
+            target.action = #selector(toggleFocus(_:))
+            target.isHidden = true
+            addSubview(target)
+        }
+        backdrop.onPlanetFrame = { [weak self] placements in self?.refresh(placements) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHiddenOrHasHiddenAncestor, canInteract(), let backdrop else { return nil }
+        let p = convert(point, from: superview)
+        let occupied = backdrop.protectedControls + reservedViews
+        guard !occupied.contains(where: {
+            !$0.isHiddenOrHasHiddenAncestor && convert($0.bounds, from: $0).contains(p)
+        }) else { return nil }
+        var closest: SolarPlanetButton?
+        var distance = CGFloat.infinity
+        for target in targets where !target.isHidden && target.isEnabled {
+            let offset = hypot(p.x - target.frame.midX, p.y - target.frame.midY)
+            if offset <= target.frame.width / 2 && offset < distance {
+                closest = target
+                distance = offset
+            }
+        }
+        return closest
+    }
+
+    func refresh(_ placements: [ASCIIPlanetaryMotion.Placement]) {
+        guard let backdrop else { return }
+        for target in targets {
+            guard let place = placements.first(where: { $0.planet == target.planet }) else {
+                target.isHidden = true
+                continue
+            }
+            let center = convert(place.center, from: backdrop)
+            let radius = max(15, place.radius + 3)
+            let frame = NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+            if target.frame != frame { target.frame = frame }
+            target.isHidden = false
+            let help = backdrop.focusedPlanet == target.planet ? L10n.text("solarClosePlanet") : nil
+            if target.accessibilityHelp() != help { target.setAccessibilityHelp(help) }
+        }
+        var hovered: ASCIIPlanetaryMotion.Planet?
+        if backdrop.art.camera.planet == nil, NSApp.isActive, let window, window.isVisible {
+            let pointer = superview?.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                ?? window.mouseLocationOutsideOfEventStream
+            hovered = (hitTest(pointer) as? SolarPlanetButton)?.planet
+        }
+        backdrop.art.hover(hovered)
+    }
+
+    func refreshAppearance() {
+        if let backdrop { refresh(backdrop.planetPlacements) }
+    }
+
+    @objc private func toggleFocus(_ sender: SolarPlanetButton) {
+        guard canInteract(), !sender.isHidden, let backdrop, backdrop.animation == .earth else { return }
+        backdrop.focusedPlanet = backdrop.focusedPlanet == sender.planet ? nil : sender.planet
+    }
+}
+
 final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var configuration: Configuration
     let gate = KeyboardGate()
@@ -156,13 +259,16 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var countdown: NSTextField?
     var extendButton: NSButton?
     var sleepButton: NSButton?
-    var pairingButton: ShieldPairingButton?
+    var pairingButton: NightActionButton?
+    private var pairingStatusView: AuthenticatorStatusView?
     private weak var pairingHost: NSView?
     private(set) var pairingOverlay: ShieldPairingOverlay?
     private var pairingExpiry: TimeInterval?
     private var pairingOpening = false
+    private(set) var readingCodePasteboard = false
     private var animationPicker: ShieldAnimationPicker?
     private var animation = AppPreferences.shieldAnimation
+    private var displayActivity: NSObjectProtocol?
     var remainingLabel: NSTextField?
     var panelText: NSTextField?
     var polling = false
@@ -170,25 +276,45 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var quitting = false
     var sleeping = false
     var wokeFlag = false
-    var latest: Reply?
+    var latest: Reply? {
+        didSet {
+            if oldValue?.paired != latest?.paired {
+                refreshShieldAuthenticatorAppearance()
+            }
+            updateShieldAuthenticatorAvailability()
+        }
+    }
     var allowedUntil: Date?
-    var dashboard: DashboardController?
     var lifecycle = ShieldLifecycle()
     var lastFocusAttempt: TimeInterval = 0
     var lastConfigurationRead: TimeInterval = 0
     let exchange: ([String: Any]) throws -> Reply
     let saveAnimation: (ShieldAnimation) -> Void
+    let saveAccent: (InterfaceAccent) -> Void
+    private let readCodePasteboard: () -> String?
     let terminate: () -> Void
+    let openDashboard: () -> Void
+    var readRuntime: () -> Marker? = marker
 
     init(configuration: Configuration,
          exchange: @escaping ([String: Any]) throws -> Reply = request,
          saveAnimation: @escaping (ShieldAnimation) -> Void = AppPreferences.saveShieldAnimation,
-         terminate: @escaping () -> Void = { NSApp.terminate(nil) }) {
+         saveAccent: @escaping (InterfaceAccent) -> Void = AppPreferences.saveAccent,
+         readCodePasteboard: @escaping () -> String? = { NSPasteboard.general.string(forType: .string) },
+         terminate: @escaping () -> Void = { NSApp.terminate(nil) },
+         openDashboard: @escaping () -> Void = Agent.openInstalledDashboard) {
         self.configuration = configuration
         self.exchange = exchange
         self.saveAnimation = saveAnimation
+        self.saveAccent = saveAccent
+        self.readCodePasteboard = readCodePasteboard
         self.terminate = terminate
+        self.openDashboard = openDashboard
+        super.init()
+        gate.paste = { [weak self] in self?.pasteDisplayedCode() }
     }
+
+    deinit { endDisplayActivity() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(preferencesChanged), name: AppPreferences.changed, object: nil)
@@ -197,10 +323,11 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
         gate.digit = { [weak self] digit in self?.appendDigit(digit) }
         gate.erase = { [weak self] in
             guard let self = self, !self.acting, let field = self.displayedCode else { return }
-            if !field.digits.isEmpty { field.digits.removeLast() }
+            field.deleteDigit()
         }
         gate.failed = { [weak self] in
             self?.gate.stop()
+            self?.endDisplayActivity()
             self?.dismissPairing()
             self?.latest = nil
         }
@@ -227,13 +354,15 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     remainingLabel?.setAccessibilityLabel(text)
                 }
             }
+            (view as? SolarPlanetControls)?.refreshAppearance()
             for child in view.subviews { update(child) }
             view.needsDisplay = true
         }
         for window in windows { if let content = window.contentView { update(content) } }
         animationPicker?.refreshSelection()
-        pairingButton?.refreshAppearance()
+        refreshShieldAuthenticatorAppearance()
         pairingOverlay?.codeDisplay.setAccessibilityLabel(L10n.text("confirmFromAuthenticator"))
+        pairingOverlay?.refreshStatusAppearance()
         remainingLabel?.textColor = ShieldDesign.accent
         input?.setAccessibilityLabel(L10n.text("code"))
     }
@@ -244,9 +373,20 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if locallyBlocked() { focusShield(); return true }
-        if dashboard == nil { dashboard = DashboardController() }
-        dashboard?.show()
+        openDashboard()
         return true
+    }
+
+    private static func openInstalledDashboard() {
+        let publicApp = URL(fileURLWithPath: "/Applications/NightLock.app", isDirectory: true)
+        let usingPublicApp = FileManager.default.fileExists(atPath: publicApp.path)
+        let app = usingPublicApp ? publicApp : Bundle.main.bundleURL
+        let configuration = NSWorkspace.OpenConfiguration()
+        let dashboardRunning = usingPublicApp && NSRunningApplication.runningApplications(
+            withBundleIdentifier: Bundle.main.bundleIdentifier ?? "local.nightlock.app"
+        ).contains { $0.bundleURL?.standardizedFileURL.path == app.path }
+        configuration.createsNewApplicationInstance = !dashboardRunning
+        NSWorkspace.shared.openApplication(at: app, configuration: configuration)
     }
 
     @objc func focusShield() {
@@ -266,27 +406,37 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
                   (row[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { continue }
             guard row[kCGWindowOwnerPID as String] as? Int == Int(getpid()),
                   let number = row[kCGWindowNumber as String] as? Int,
-                  let window = candidates.first(where: { $0.windowNumber == number && $0.isVisible }),
-                  let content = window.contentView else { return false }
-            let local = content.convert(window.convertPoint(fromScreen: cocoaPoint), from: nil)
-            var hit = content.hitTest(local)
-            while let view = hit {
-                if let button = view as? NSButton { return button.isEnabled }
-                hit = view.superview
-            }
-            return false
+                  let window = candidates.first(where: { $0.windowNumber == number && $0.isVisible }) else { return false }
+            return Self.allowsPointer(in: window, at: cocoaPoint)
+        }
+        return false
+    }
+
+    static func allowsPointer(in window: NSWindow, at screenPoint: NSPoint) -> Bool {
+        guard let content = window.contentView else { return false }
+        let windowPoint = window.convertPoint(fromScreen: screenPoint)
+        let point = content.superview?.convert(windowPoint, from: nil) ?? windowPoint
+        var hit = content.hitTest(point)
+        while let view = hit {
+            if let button = view as? NSButton { return button.isEnabled }
+            hit = view.superview
         }
         return false
     }
 
     func applicationWillTerminate(_ notification: Notification) { releaseInput() }
     func windowShouldClose(_ sender: NSWindow) -> Bool { testStop(); return false }
-    @objc func willSleep() { sleeping = true; dismissPairing(); gate.stop() }
+    @objc func willSleep() {
+        sleeping = true
+        dismissPairing()
+        endDisplayActivity()
+        gate.stop()
+    }
     @objc func didWake() { sleeping = false; wokeFlag = true; tick() }
 
     func shouldQuit() -> Bool {
         if configuration.mode != "production", Date().timeIntervalSince1970 >= configuration.testUntil { return true }
-        guard let value = marker() else { return false }
+        guard let value = readRuntime() else { return false }
         return value.paused || value.generation != configuration.generation
     }
 
@@ -303,6 +453,25 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hideShield()
     }
 
+    private func updateDisplayActivity() {
+        guard configuration.mode == "production", latest?.automaticSleep == false, latest?.inputReady == true,
+              latest?.sleepPending != true, !sleeping, locallyBlocked(), gate.enabled,
+              windows.contains(where: \.isVisible) else {
+            endDisplayActivity()
+            return
+        }
+        if displayActivity == nil {
+            displayActivity = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled],
+                                                                    reason: "Show the active NightLock timer")
+        }
+    }
+
+    private func endDisplayActivity() {
+        guard let displayActivity else { return }
+        ProcessInfo.processInfo.endActivity(displayActivity)
+        self.displayActivity = nil
+    }
+
     func locallyBlocked() -> Bool {
         if configuration.mode == "control" { return false }
         if let deadline = allowedUntil, Date() < deadline { return false }
@@ -317,11 +486,15 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func tick() {
         guard !quitting else { return }
-        if shouldQuit() { finish(); return }
+        if shouldQuit() {
+            if acting { releaseInput() }
+            else { finish() }
+            return
+        }
         let uptime = ProcessInfo.processInfo.systemUptime
         if let expiry = pairingExpiry, uptime >= expiry {
             dismissPairing()
-            message?.stringValue = L10n.text("pairCancelled")
+            setShieldMessage("pairExpired", error: true)
         }
         if uptime - lastConfigurationRead >= 1 {
             lastConfigurationRead = uptime
@@ -351,44 +524,61 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.polling = false
-                if let reply = reply, reply.ok { self.apply(reply) }
-                else if self.shouldQuit() { self.finish() }
-                else { self.message?.stringValue = L10n.text("offline") }
+                self.handleStatusReply(reply)
             }
         }
+    }
+
+    func handleStatusReply(_ reply: Reply?, at now: TimeInterval = Date().timeIntervalSince1970) {
+        guard !quitting else { return }
+        if let reply, reply.ok { apply(reply) }
+        else if shouldQuit() || confirmedBlockEnded(at: now) { finish() }
+        else {
+            endDisplayActivity()
+            setShieldMessage("offline", error: true)
+        }
+    }
+
+    private func confirmedBlockEnded(at now: TimeInterval) -> Bool {
+        guard configuration.mode == "production", latest?.blocked == true,
+              let deadline = latest?.periodEnd else { return false }
+        return now >= deadline
     }
 
     func apply(_ reply: Reply) {
         let pairedBefore = latest?.paired
         let sleepWasPending = latest?.sleepPending == true
         latest = reply
-        if reply.paused == true { finish(); return }
-        if let paired = reply.paired, paired != pairedBefore {
-            message?.stringValue = paired ? "" : L10n.text("unpaired")
-            if paired { dismissPairing(notify: false) }
+        if reply.paused == true || (configuration.mode == "production" && reply.blocked == false) {
+            finish()
+            return
         }
-        pairingButton?.isHidden = reply.paired != false
-        pairingButton?.isEnabled = reply.inputReady != false && reply.sleepPending != true
+        if let paired = reply.paired, paired != pairedBefore {
+            setShieldMessage(paired ? nil : "unpaired")
+            if let overlay = pairingOverlay, overlay.isEnrollment == paired { dismissPairing(notify: false) }
+        }
         allowedUntil = reply.allowedUntil.map { Date(timeIntervalSince1970: $0) }
         updateRemaining()
         extendButton?.isEnabled = reply.extensionAvailable == true
         countdown?.stringValue = L10n.text("sleep", String(max(0, Int(ceil(reply.sleepIn ?? 20)))))
-        countdown?.isHidden = configuration.mode == "shield" && configuration.testSleepEnabled == false
+        countdown?.isHidden = configuration.mode == "production" ? reply.automaticSleep != true
+            : configuration.testSleepEnabled == false
         if reply.sleepPending == true {
             dismissPairing()
             gate.stop()
             extendButton?.isEnabled = false
-            message?.stringValue = L10n.text("goingToSleep")
+            setShieldMessage("goingToSleep")
         } else if reply.sleepError == true {
-            message?.stringValue = L10n.text("sleepFailed")
+            setShieldMessage("sleepFailed", error: true)
         } else if sleepWasPending {
-            message?.stringValue = reply.paired == false ? L10n.text("unpaired") : ""
+            setShieldMessage(reply.paired == false ? "unpaired" : nil)
         }
         sleepButton?.isEnabled = reply.sleepPending != true
         if reply.blocked == false { hideShield() }
         if reply.sleepPending != true, let retry = reply.retryAfter, retry > 0 {
-            message?.stringValue = L10n.text("retry", String(retry))
+            setShieldMessage("retry", value: String(retry), error: true)
         }
+        updateDisplayActivity()
     }
 
     func showShield() {
@@ -417,6 +607,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     let backdrop = ShieldBackdrop()
                     backdrop.animation = animation
                     window.contentView = backdrop
+                    attachPlanetControls(to: backdrop)
                 }
                 windows.append(window)
             }
@@ -436,8 +627,12 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSApp.activate(ignoringOtherApps: true)
             windows.first?.makeKeyAndOrderFront(nil)
         }
-        if !sleeping && latest?.sleepPending != true { _ = gate.start() }
-        else { gate.stop() }
+        if !sleeping && latest?.sleepPending != true {
+            if !gate.start() { endDisplayActivity() }
+        } else {
+            gate.stop()
+            endDisplayActivity()
+        }
         if panel?.isVisible == true { panel?.orderOut(nil) }
     }
 
@@ -456,6 +651,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
             label.textColor = color
             label.alignment = .center
             label.preferredMaxLayoutWidth = width
+            label.isSelectable = false
             return label
         }
         func column(_ views: [NSView], spacing: CGFloat) -> NSStackView {
@@ -497,24 +693,32 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
         sleepCountdown.textColor = .secondaryLabelColor
         let automaticSleep = configuration.mode != "shield" || configuration.testSleepEnabled != false
         let hero = column(automaticSleep ? [timeCaption, remaining, sleepCountdown] : [timeCaption, remaining], spacing: 2)
+        if configuration.mode == "production" { sleepCountdown.isHidden = latest?.automaticSleep != true }
+        hero.detachesHiddenViews = true
 
-        let field = ShieldCodeDisplay()
-        field.setAccessibilityElement(true)
-        field.setAccessibilityRole(.textField)
-        field.setAccessibilityLabel(L10n.text("code"))
-        field.digits = ""
-        let feedback = NSTextField(wrappingLabelWithString: latest?.paired == true ? "" : L10n.text("unpaired"))
+        let field = ShieldCodeDisplay(label: L10n.text("code"))
+        field.onRetry = { [weak self] in
+            if let retry = self?.latest?.retryAfter, retry > 0 {
+                self?.setShieldMessage("retry", value: String(retry), error: true)
+            } else {
+                self?.setShieldMessage(self?.latest?.paired == false ? "unpaired" : nil)
+            }
+        }
+        let feedback = NSTextField(wrappingLabelWithString: latest?.paired == false ? L10n.text("unpaired") : "")
         feedback.font = .systemFont(ofSize: 12)
         feedback.textColor = .secondaryLabelColor
         feedback.alignment = .center
+        feedback.isSelectable = false
         let unlockHint = label("authenticatorHint", size: 12, color: .secondaryLabelColor)
-        let codeControls = column([label("code", size: 13, weight: .medium), field, unlockHint, feedback], spacing: 6)
+        let prompt = label("code", size: 13, weight: .medium)
+        let codeControls = column([prompt, field, unlockHint, feedback], spacing: 6)
         let extend = button("minutes", action: #selector(Agent.extend), emphasized: true)
         extend.isEnabled = latest?.extensionAvailable == true
         let sleep = button("sleepNow", action: #selector(Agent.sleepNow))
         sleep.isEnabled = latest?.sleepPending != true
         sleep.translatesAutoresizingMaskIntoConstraints = false
         backdrop.addSubview(sleep)
+        backdrop.protectedControls.append(sleep)
         let margin: CGFloat = compact ? 16 : 32
         let isRTL = AppPreferences.isRTL
         let sleepEdge = isRTL
@@ -525,10 +729,11 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
             sleep.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor, constant: -margin)
         ])
         var footerTop = sleep.topAnchor
-        if DistributionSettings.testControlsEnabled && configuration.mode != "production" {
+        if configuration.mode != "production" {
             let stop = button("cancelTest", action: #selector(testStop))
             stop.translatesAutoresizingMaskIntoConstraints = false
             backdrop.addSubview(stop)
+            backdrop.protectedControls.append(stop)
             let stopEdge = isRTL
                 ? stop.rightAnchor.constraint(equalTo: backdrop.rightAnchor, constant: -margin)
                 : stop.leftAnchor.constraint(equalTo: backdrop.leftAnchor, constant: margin)
@@ -538,6 +743,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let stack = column([heading, hero, extend, codeControls], spacing: compact ? 10 : 23)
         stack.translatesAutoresizingMaskIntoConstraints = false
         backdrop.addSubview(stack)
+        backdrop.protectedContent = stack
         let center = hero.centerYAnchor.constraint(equalTo: backdrop.centerYAnchor)
         center.priority = .defaultHigh
         NSLayoutConstraint.activate([
@@ -547,47 +753,57 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
             stack.bottomAnchor.constraint(lessThanOrEqualTo: footerTop, constant: -10),
             stack.widthAnchor.constraint(equalToConstant: width),
             schedule.widthAnchor.constraint(lessThanOrEqualToConstant: width),
+            prompt.widthAnchor.constraint(lessThanOrEqualToConstant: width),
             unlockHint.widthAnchor.constraint(lessThanOrEqualToConstant: width),
             feedback.widthAnchor.constraint(equalToConstant: width),
             feedback.heightAnchor.constraint(greaterThanOrEqualToConstant: 15)
         ])
-        let pairing = ShieldPairingButton()
+        let pairing = NightActionButton()
         pairing.target = self
-        pairing.action = #selector(openShieldPairing)
-        pairing.image = NSImage(systemSymbolName: "qrcode", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 17, weight: .medium))
-        pairing.imagePosition = .imageOnly
+        pairing.action = #selector(openShieldAuthenticator)
         pairing.isBordered = false
-        pairing.isHidden = latest?.paired != false
-        pairing.isEnabled = latest?.inputReady != false && latest?.sleepPending != true
-        pairing.refreshAppearance()
-        pairing.translatesAutoresizingMaskIntoConstraints = false
-        backdrop.addSubview(pairing)
+        let pairingStatus = AuthenticatorStatusView(paired: latest?.paired)
+        let pairingControls = column([pairingStatus, pairing], spacing: 5)
+        pairingControls.alignment = isRTL ? .right : .left
+        pairingControls.translatesAutoresizingMaskIntoConstraints = false
+        backdrop.addSubview(pairingControls)
+        backdrop.protectedControls.append(pairingControls)
         let pairingEdge = isRTL
-            ? pairing.rightAnchor.constraint(equalTo: backdrop.rightAnchor, constant: -margin)
-            : pairing.leftAnchor.constraint(equalTo: backdrop.leftAnchor, constant: margin)
+            ? pairingControls.rightAnchor.constraint(equalTo: backdrop.rightAnchor, constant: -margin)
+            : pairingControls.leftAnchor.constraint(equalTo: backdrop.leftAnchor, constant: margin)
         NSLayoutConstraint.activate([
             pairingEdge,
-            pairing.topAnchor.constraint(equalTo: backdrop.topAnchor, constant: margin)
+            pairingControls.topAnchor.constraint(equalTo: backdrop.topAnchor, constant: margin)
         ])
         pairingButton = pairing
+        pairingStatusView = pairingStatus
         pairingHost = backdrop
+        refreshShieldAuthenticatorAppearance()
+        updateShieldAuthenticatorAvailability()
 
-        let pickerWidth = window.frame.width - 2 * margin - 46
+        let pickerInset = 2 * margin + pairingControls.fittingSize.width + 8
+        let pickerWidth = window.frame.width - pickerInset
         let picker = ShieldAnimationPicker(selected: animation, availableWidth: pickerWidth) { [weak self] choice in
             self?.selectAnimation(choice)
+        } onAccent: { [weak self] choice in
+            self?.selectAccent(choice)
         }
         picker.translatesAutoresizingMaskIntoConstraints = false
         backdrop.addSubview(picker)
+        backdrop.protectedControls.append(picker)
         let pickerEdge = isRTL
             ? picker.leftAnchor.constraint(equalTo: backdrop.leftAnchor, constant: margin)
             : picker.rightAnchor.constraint(equalTo: backdrop.rightAnchor, constant: -margin)
+        let pickerInsideEdge = isRTL
+            ? picker.rightAnchor.constraint(lessThanOrEqualTo: pairingControls.leftAnchor, constant: -8)
+            : picker.leftAnchor.constraint(greaterThanOrEqualTo: pairingControls.rightAnchor, constant: 8)
         NSLayoutConstraint.activate([
             pickerEdge,
             picker.topAnchor.constraint(equalTo: backdrop.topAnchor, constant: margin),
-            picker.widthAnchor.constraint(lessThanOrEqualTo: backdrop.widthAnchor, constant: -2 * margin - 46)
+            pickerInsideEdge
         ])
         animationPicker = picker
+        attachPlanetControls(to: backdrop, reservedViews: [extend, field])
         input = field
         message = feedback
         countdown = sleepCountdown
@@ -597,16 +813,35 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updateRemaining()
     }
 
+    private func attachPlanetControls(to backdrop: ShieldBackdrop, reservedViews: [NSView] = []) {
+        let controls = SolarPlanetControls(backdrop: backdrop, reservedViews: reservedViews) { [weak self] in
+            guard let self else { return false }
+            return self.locallyBlocked() && !self.acting && !self.quitting && !self.sleeping
+                && !self.pairingOpening && self.pairingOverlay == nil && self.latest?.sleepPending != true
+        }
+        backdrop.addSubview(controls)
+        controls.refreshAppearance()
+    }
+
     private func selectAnimation(_ choice: ShieldAnimation) {
         guard choice != animation else { return }
         animation = choice
         saveAnimation(choice)
         for window in windows {
-            (window.contentView as? ShieldBackdrop)?.animation = choice
+            guard let backdrop = window.contentView as? ShieldBackdrop else { continue }
+            if choice != .earth { backdrop.focusedPlanet = nil }
+            backdrop.animation = choice
         }
     }
 
+    private func selectAccent(_ choice: InterfaceAccent) {
+        guard choice != AppPreferences.accent else { return }
+        saveAccent(choice)
+        preferencesChanged()
+    }
+
     func hideShield() {
+        endDisplayActivity()
         gate.stop()
         dismissPairing()
         guard lifecycle.reconcile(blocked: false, displays: []) == .leave else { return }
@@ -615,13 +850,14 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
         input = nil; message = nil; countdown = nil; extendButton = nil
         sleepButton = nil; remainingLabel = nil
         pairingButton = nil
+        pairingStatusView = nil
         pairingHost = nil
         animationPicker = nil
         NSApp.presentationOptions = []
     }
 
     func showTestPanel() {
-        guard DistributionSettings.testControlsEnabled else { return }
+        guard configuration.mode != "production" else { return }
         let panel = NSPanel(contentRect: NSRect(x: 100, y: 100, width: 470, height: 185),
             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = L10n.text("test", "60")
@@ -654,26 +890,77 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var displayedCode: ShieldCodeDisplay? { pairingOverlay?.codeDisplay ?? input }
 
-    func appendDigit(_ digit: String) {
-        guard !acting, let field = displayedCode else { return }
-        guard digit.count == 1, digit.utf8.allSatisfy({ (48...57).contains($0) }), field.digits.count < 6 else { return }
-        field.digits.append(digit)
-        if field.digits.count == 6 {
-            if let overlay = pairingOverlay { confirmPairing(overlay) }
-            else { redeem() }
+    private var canPasteDisplayedCode: Bool {
+        !acting && !quitting && !sleeping && locallyBlocked() && latest?.sleepPending != true
+            && latest?.inputReady != false && (latest?.paired == true || pairingOverlay != nil)
+    }
+
+    private func pasteDisplayedCode() {
+        guard canPasteDisplayedCode, !readingCodePasteboard, let field = displayedCode else { return }
+        let digitsBeforePaste = field.digits
+        readingCodePasteboard = true
+        // Fetching Universal Clipboard can wait on another device. Keep it outside the event tap.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak field, readCodePasteboard] in
+            let text = readCodePasteboard()
+            DispatchQueue.main.async { [weak self, weak field] in
+                guard let self else { return }
+                self.readingCodePasteboard = false
+                guard self.canPasteDisplayedCode, let field, self.displayedCode === field,
+                      field.digits == digitsBeforePaste, let text, field.replaceWithPastedCode(text) else { return }
+                self.submitDisplayedCodeIfComplete(field)
+            }
         }
     }
 
+    func appendDigit(_ digit: String) {
+        guard !acting, let field = displayedCode else { return }
+        field.appendDigit(digit)
+        submitDisplayedCodeIfComplete(field)
+    }
+
+    private func submitDisplayedCodeIfComplete(_ field: ShieldCodeDisplay) {
+        if pairingOverlay == nil, QRWindow.validCode(field.digits) { redeem() }
+    }
+
     @objc func extend() { action(["command": "extend"]) }
-    @objc func sleepNow() { action(["command": "sleep_now"]) }
+    @objc func sleepNow() {
+        guard !acting else { return }
+        endDisplayActivity()
+        action(["command": "sleep_now"])
+    }
     @objc func testStop() {
-        guard DistributionSettings.testControlsEnabled, configuration.mode != "production" else { return }
+        guard configuration.mode != "production" else { return }
         action(["command": "test_stop"])
     }
 
-    @objc private func openShieldPairing() {
+    private func refreshShieldAuthenticatorAppearance() {
+        guard let button = pairingButton else { return }
+        let paired = latest?.paired
+        button.title = L10n.text("authenticator")
+        button.image = AuthenticatorPresentation.qrIcon
+        button.imagePosition = AppPreferences.isRTL ? .imageRight : .imageLeft
+        button.userInterfaceLayoutDirection = AppPreferences.isRTL ? .rightToLeft : .leftToRight
+        button.idleIconColor = paired == true ? NightActionButton.successColor : nil
+        button.setAccessibilityLabel(button.title)
+        button.toolTip = L10n.text(AuthenticatorPresentation.status(for: paired).key)
+        button.setAccessibilityHelp(button.toolTip)
+        pairingStatusView?.refresh(paired: paired)
+    }
+
+    private func updateShieldAuthenticatorAvailability() {
+        pairingButton?.isEnabled = latest?.paired != nil && latest?.inputReady != false
+            && latest?.sleepPending != true && !pairingOpening
+    }
+
+    @objc private func openShieldAuthenticator() {
         guard !acting, !quitting, pairingOverlay == nil, locallyBlocked(),
-              latest?.paired == false, pairingButton?.isEnabled == true, let host = pairingHost else { return }
+              let paired = latest?.paired, pairingButton?.isEnabled == true, let host = pairingHost else { return }
+        if paired {
+            guard let overlay = try? makeShieldPairingOverlay(host: host) else { return }
+            overlay.codeDisplay.digits = input?.digits ?? ""
+            showShieldPairingOverlay(overlay, host: host)
+            return
+        }
         acting = true
         pairingOpening = true
         pairingButton?.isEnabled = false
@@ -686,31 +973,49 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.acting = false
                 guard let host, self.pairingHost === host, self.pairingOpening, !self.quitting else { return }
                 self.pairingOpening = false
-                self.pairingButton?.isEnabled = true
+                self.updateShieldAuthenticatorAvailability()
                 guard let reply, reply.ok, let uri = reply.pairingUri,
                       let lifetime = reply.pairingExpiresIn, lifetime.isFinite, lifetime > 0,
-                      let overlay = try? ShieldPairingOverlay(uri: uri, available: host.bounds.size,
-                          target: self, close: #selector(self.closeShieldPairing)) else {
+                      let overlay = try? self.makeShieldPairingOverlay(host: host, uri: uri) else {
                     if reply?.ok == true { self.cancelPairingRequest() }
                     self.showPairingError(reply)
                     return
                 }
-                self.input?.digits = ""
-                overlay.translatesAutoresizingMaskIntoConstraints = false
-                host.addSubview(overlay, positioned: .above, relativeTo: nil)
-                NSLayoutConstraint.activate([
-                    overlay.topAnchor.constraint(equalTo: host.topAnchor),
-                    overlay.bottomAnchor.constraint(equalTo: host.bottomAnchor),
-                    overlay.leftAnchor.constraint(equalTo: host.leftAnchor),
-                    overlay.rightAnchor.constraint(equalTo: host.rightAnchor)
-                ])
-                self.pairingOverlay = overlay
                 self.pairingExpiry = received + lifetime
+                self.showShieldPairingOverlay(overlay, host: host)
             }
         }
     }
 
-    @objc private func closeShieldPairing() { dismissPairing() }
+    private func makeShieldPairingOverlay(host: NSView, uri: String? = nil) throws -> ShieldPairingOverlay {
+        try ShieldPairingOverlay(uri: uri, available: host.bounds.size, target: self,
+                                close: #selector(closeShieldPairing), submit: #selector(submitShieldPairing))
+    }
+
+    private func showShieldPairingOverlay(_ overlay: ShieldPairingOverlay, host: NSView) {
+        input?.digits = ""
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(overlay, positioned: .above, relativeTo: nil)
+        NSLayoutConstraint.activate([
+            overlay.topAnchor.constraint(equalTo: host.topAnchor), overlay.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            overlay.leftAnchor.constraint(equalTo: host.leftAnchor), overlay.rightAnchor.constraint(equalTo: host.rightAnchor)
+        ])
+        pairingOverlay = overlay
+        host.layoutSubtreeIfNeeded()
+        for button in [overlay.closeButton, overlay.confirmation] { host.window?.invalidateCursorRects(for: button) }
+        NSCursor.arrow.set()
+    }
+
+    @objc private func closeShieldPairing() {
+        if pairingOverlay?.isSubmitting != true { dismissPairing() }
+    }
+
+    @objc private func submitShieldPairing() {
+        guard !acting, let overlay = pairingOverlay, !overlay.isSubmitting,
+              QRWindow.validCode(overlay.codeDisplay.digits) else { return }
+        if overlay.isEnrollment { confirmPairing(overlay) }
+        else { redeem() }
+    }
 
     private func cancelPairingRequest() {
         network.async { [exchange] in _ = try? exchange(["command": "shield_pair_cancel"]) }
@@ -718,19 +1023,20 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func dismissPairing(notify: Bool = true) {
         guard pairingOpening || pairingOverlay != nil else { return }
+        let hadEnrollment = pairingOpening || pairingOverlay?.isEnrollment == true
         pairingOpening = false
         pairingOverlay?.codeDisplay.digits = ""
         pairingOverlay?.removeFromSuperview()
         pairingOverlay = nil
         pairingExpiry = nil
-        pairingButton?.isEnabled = latest?.inputReady != false && latest?.sleepPending != true
-        if notify { cancelPairingRequest() }
+        updateShieldAuthenticatorAvailability()
+        if notify && hadEnrollment { cancelPairingRequest() }
     }
 
     private func confirmPairing(_ overlay: ShieldPairingOverlay) {
         let code = overlay.codeDisplay.digits
         overlay.codeDisplay.digits = ""
-        overlay.closeButton.isEnabled = false
+        overlay.isSubmitting = true
         acting = true
         network.async { [weak self, weak overlay] in
             guard let self else { return }
@@ -741,13 +1047,16 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if let reply, reply.ok, reply.paired == true {
                     self.dismissPairing(notify: false)
                     self.apply(reply)
-                    self.message?.stringValue = L10n.text("pairDone")
+                    self.setShieldMessage("pairDone")
                     return
                 }
                 guard let overlay, self.pairingOverlay === overlay else { return }
-                overlay.closeButton.isEnabled = true
+                overlay.isSubmitting = false
                 switch reply?.error {
-                case "pairing_expired", "pairing_unavailable", "pairing_attempts_exhausted":
+                case "pairing_attempts_exhausted":
+                    self.dismissPairing(notify: false)
+                    self.input?.showInvalidCode()
+                case "pairing_expired", "pairing_unavailable":
                     self.dismissPairing(notify: false)
                 default:
                     break
@@ -761,19 +1070,41 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let key: String
         let value: String?
         switch reply?.error {
-        case "pairing_invalid_code", "pairing_attempts_exhausted": key = "invalidCode"; value = nil
+        case "pairing_invalid_code": key = "pairTryAgain"; value = nil
+        case "pairing_attempts_exhausted": key = "pairAttemptsExhausted"; value = nil
         case "pairing_rate_limited": key = "retry"; value = String(reply?.retryAfter ?? 1)
-        case "pairing_expired": key = "pairCancelled"; value = nil
+        case "pairing_expired": key = "pairExpired"; value = nil
         case "pairing_busy": key = "pairBusy"; value = nil
         default: key = "pairFailed"; value = nil
         }
-        if let overlay = pairingOverlay { overlay.showMessage(key, value: value) }
-        else { message?.stringValue = value.map { L10n.text(key, $0) } ?? L10n.text(key) }
+        if let overlay = pairingOverlay {
+            if reply?.error == "pairing_invalid_code" { overlay.codeDisplay.showInvalidCode() }
+            overlay.showMessage(key, value: value, error: true)
+        } else {
+            setShieldMessage(key, value: value, error: true)
+        }
+    }
+
+    private func setShieldMessage(_ key: String?, value: String? = nil, error: Bool = false) {
+        message?.identifier = value == nil ? key.map { NSUserInterfaceItemIdentifier("l10n.\($0)") } : nil
+        message?.stringValue = key.map { key in value.map { L10n.text(key, $0) } ?? L10n.text(key) } ?? ""
+        message?.textColor = error ? ShieldCodeDisplay.errorColor : .secondaryLabelColor
     }
     func redeem() {
-        guard let code = input?.digits, code.count == 6 else { return }
-        input?.digits = ""
+        guard !acting, pairingOverlay?.isEnrollment != true, let field = displayedCode,
+              QRWindow.validCode(field.digits) else { return }
+        let code = field.digits
+        field.digits = ""
+        pairingOverlay?.isSubmitting = true
         action(["command": "redeem", "code": code])
+    }
+
+    private func showActionError(_ key: String, value: String? = nil) {
+        if let overlay = pairingOverlay, !overlay.isEnrollment {
+            overlay.showMessage(key, value: value, error: true)
+        } else {
+            setShieldMessage(key, value: value, error: true)
+        }
     }
 
     func action(_ object: [String: Any]) {
@@ -785,21 +1116,33 @@ final class Agent: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.acting = false
+                if object["command"] as? String == "redeem" { self.pairingOverlay?.isSubmitting = false }
                 if let reply = reply, reply.ok {
+                    if object["command"] as? String == "redeem", reply.redeemed == true {
+                        self.releaseInput()
+                        self.openDashboard()
+                    }
                     self.apply(reply)
                 }
-                else if self.shouldQuit() { self.finish() }
+                else if self.shouldQuit() || (reply == nil && self.confirmedBlockEnded(at: Date().timeIntervalSince1970)) {
+                    self.finish()
+                }
                 else if object["command"] as? String == "sleep_now" {
-                    self.message?.stringValue = L10n.text("sleepFailed")
+                    self.setShieldMessage("sleepFailed", error: true)
                 }
                 else if reply?.error == "extension_used" {
-                    self.message?.stringValue = L10n.text("used")
+                    self.setShieldMessage("used")
                 } else if reply?.error == "rate_limited" {
-                    self.message?.stringValue = L10n.text("retry", "300")
+                    self.showActionError("retry", value: String(reply?.retryAfter ?? 300))
                 } else if reply?.error == "not_paired" {
-                    self.message?.stringValue = L10n.text("notPaired")
+                    self.showActionError("notPaired")
+                } else if reply?.error == "invalid_or_used_code" {
+                    self.displayedCode?.showInvalidCode()
+                    self.showActionError("invalidCode")
                 } else if reply != nil {
-                    self.message?.stringValue = L10n.text("invalidCode")
+                    self.showActionError("failed")
+                } else if self.pairingOverlay != nil {
+                    self.showActionError("offline")
                 } else {
                     self.panelText?.stringValue = L10n.text("offline")
                 }
@@ -822,6 +1165,7 @@ struct NightLock {
             AppPreferences.applyAppearance()
             let dashboard = DashboardController()
             let window = dashboard.makeWindow()
+            if args.dropFirst(5).first == "saved" { dashboard.showScheduleSaved() }
             window.contentView!.layoutSubtreeIfNeeded()
             let view = window.contentView!
             guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(1) }
@@ -861,9 +1205,12 @@ struct NightLock {
             agent.buildContent(window)
             agent.updateRemaining(at: now)
             if let backdrop = window.contentView as? ShieldBackdrop {
-                backdrop.animation = args.count > 6 ? ShieldAnimation(rawValue: args[6]) ?? .tunnel : .tunnel
+                backdrop.animation = args.count > 6 ? ShieldAnimation(rawValue: args[6]) ?? .radioWaves : .radioWaves
                 if args.count > 4, let phase = Double(args[4]), (0...3600).contains(phase) {
-                    backdrop.tunnel.previewTime = phase
+                    backdrop.art.previewTime = phase
+                }
+                if backdrop.animation == .earth, args.count > 9 {
+                    backdrop.focusedPlanet = ASCIIPlanetaryMotion.Planet(rawValue: args[9])
                 }
             }
             window.contentView!.layoutSubtreeIfNeeded()

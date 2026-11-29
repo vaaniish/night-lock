@@ -1,13 +1,20 @@
 import Foundation
 
 struct NightSchedule: Codable, Equatable {
+    static let systemTimeZone = "auto"
+
     let startMinute: Int
     let endMinute: Int
     let timeZone: String
 
+    private var resolvedTimeZone: TimeZone? {
+        if timeZone == Self.systemTimeZone { return .autoupdatingCurrent }
+        return TimeZone(identifier: timeZone)
+    }
+
     func validate() throws {
         guard (0..<1440).contains(startMinute), (0..<1440).contains(endMinute),
-              startMinute != endMinute, TimeZone(identifier: timeZone) != nil else {
+              startMinute != endMinute, resolvedTimeZone != nil else {
             throw ScheduleError.invalidConfiguration
         }
     }
@@ -24,7 +31,7 @@ struct NightSchedule: Codable, Equatable {
         if let deadline = allowedUntil, date < deadline { return false }
         var calendar = Calendar(identifier: .gregorian)
         guard (0..<1440).contains(startMinute), (0..<1440).contains(endMinute), startMinute != endMinute,
-              let zone = TimeZone(identifier: timeZone) else { return false }
+              let zone = resolvedTimeZone else { return false }
         calendar.timeZone = zone
         let today = calendar.startOfDay(for: date)
         let yesterday = calendar.date(byAdding: .day, value: -1, to: today)

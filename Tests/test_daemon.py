@@ -20,7 +20,7 @@ KEY = b'12345678901234567890'
 
 
 def policy(mode='production', save=None, secret=KEY, state=None):
-    config = core.default_config(os.getuid())
+    config = dict(core.default_config(os.getuid()), timeZone='Europe/Moscow')
     config.update(mode=mode, generation='test-generation', testUntil=0 if mode == 'production' else NOW + 60)
     state = {**core.default_state(), 'paused': False} if state is None else state
     return core.Policy(config, secret, state, save)
@@ -34,7 +34,7 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(core.totp(KEY, timestamp // 30, 8), expected)
 
     def test_schedule_boundaries_and_night_identity_across_midnight(self):
-        config = core.default_config(os.getuid())
+        config = dict(core.default_config(os.getuid()), timeZone='Europe/Moscow')
         cases = [('2026-11-18T19:59:59+00:00', None),
                  ('2026-11-18T20:00:00+00:00', '2026-11-18'),
                  ('2026-11-19T04:59:59+00:00', '2026-11-18'),
@@ -75,15 +75,60 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(production.blocked(NOW + 1))
         self.assertTrue(production.status(NOW + 1)['extensionAvailable'])
 
-    def test_father_code_pauses_until_explicit_reactivation(self):
+    def test_deferred_until_reports_an_active_production_extension(self):
+        value = policy()
+        self.assertIsNone(value.deferred_until(NOW))
+        value.extend(NOW + 0.5)
+        value.pause('manual')
+        restored = policy(state=json.loads(json.dumps(value.state)))
+        self.assertEqual(restored.deferred_until(NOW + 900), NOW + 900.5)
+        self.assertEqual(restored.status(NOW + 900)['deferredUntil'], NOW + 900.5)
+        self.assertIsNone(restored.deferred_until(NOW + 900.5))
+        testing = policy('shield', state={**restored.state, 'paused': False})
+        testing.extend(NOW + 1)
+        self.assertIsNone(testing.status(NOW + 1)['deferredUntil'])
+
+    def test_new_production_window_can_claim_its_own_automatic_sleep(self):
+        value = policy()
+        self.assertTrue(value.claim_automatic_sleep(NOW))
+        value.config['endMinute'] += 5
+        self.assertFalse(value.claim_automatic_sleep(NOW + 60))
+        self.assertTrue(value.claim_automatic_sleep(NOW + 86400))
+
+    def test_father_code_releases_the_current_period_until_next_schedule(self):
         value = policy()
         code = core.totp(KEY, int(NOW // 30))
-        self.assertTrue(value.redeem(code, NOW)['ok'])
-        self.assertTrue(value.state['paused'])
-        restarted = policy(state=copy.deepcopy(value.state))
-        self.assertFalse(restarted.blocked(NOW + 86400))
+        result = value.redeem(code, NOW)
+        self.assertTrue(result['ok'])
+        self.assertFalse(result['paused'])
+        self.assertFalse(result['blocked'])
+        self.assertFalse(result['extensionAvailable'])
+        restarted = policy(state=json.loads(json.dumps(value.state)))
+        end = datetime.fromisoformat('2026-11-19T05:00:00+00:00').timestamp()
+        self.assertEqual(restarted.deferred_until(end - 1), end)
+        self.assertIsNone(restarted.deferred_until(end))
+        self.assertFalse(restarted.blocked(end - 1))
+        self.assertFalse(restarted.blocked(end))
+        self.assertTrue(restarted.blocked(NOW + 86400))
         self.assertFalse(restarted.redeem(code, NOW + 1)['ok'])
+        self.assertEqual(restarted.removal_error(code, NOW + 1), 'pair_invalid_code')
         self.assertFalse(restarted.extend(NOW + 1)['ok'])
+        self.assertTrue(restarted.status(NOW + 86400)['extensionAvailable'])
+
+    def test_production_redemption_outside_a_block_keeps_code_available(self):
+        value = policy()
+        before = datetime.fromisoformat('2026-11-18T19:59:59+00:00').timestamp()
+        code = core.totp(KEY, int(before // 30))
+        self.assertEqual(value.redeem(code, before)['error'], 'not_blocked')
+        self.assertTrue(value.redeem(code, before + 1)['ok'])
+
+    def test_a_failed_redemption_save_keeps_the_block_and_does_not_consume_the_code(self):
+        def fail(_): raise OSError('simulated disk failure')
+        value = policy(save=fail)
+        code = core.totp(KEY, int(NOW // 30))
+        with self.assertRaises(OSError): value.redeem(code, NOW)
+        self.assertTrue(value.blocked(NOW))
+        self.assertEqual(value.state['lastCounter'], -1)
 
     def test_rate_limit_persists_across_restart(self):
         value = policy()
@@ -142,6 +187,33 @@ class ControllerTests(unittest.TestCase):
                                      finish=lambda: events.append('finalize'), execute=execute)
         return control, calls, events
 
+    def test_valid_code_in_production_cancels_pending_sleep_and_keeps_service(self):
+        control, calls, events = self.setup_controller('production')
+        control.report(dict(unlocked=True, ready=True), 100)
+        self.assertTrue(control.request_sleep(NOW, 100)['sleepPending'])
+        code = core.totp(KEY, int(NOW // 30))
+        response = control.redeem(code, NOW, 100.1)
+        self.assertTrue(response['redeemed'])
+        self.assertFalse(response['blocked'])
+        self.assertFalse(response['paused'])
+        self.assertFalse(response['sleepPending'])
+        self.assertFalse(control.stopping)
+        control.tick(NOW + 1, 101, os.getuid())
+        self.assertFalse(calls)
+        self.assertFalse(events)
+
+    def test_valid_code_in_a_test_finalizes_the_test(self):
+        control, _, events = self.setup_controller()
+        code = core.totp(KEY, int(NOW // 30))
+        response = control.redeem(code, NOW, 100)
+        self.assertTrue(response['redeemed'])
+        self.assertTrue(response['paused'])
+        self.assertFalse(response['blocked'])
+        self.assertTrue(control.stopping)
+        self.assertEqual(events, ['pause_saved', 'finalize'])
+        resumed = policy(state={**control.policy.state, 'paused': False})
+        self.assertTrue(resumed.blocked(NOW + 1))
+
     def test_control_mode_never_requests_sleep(self):
         control, calls, _ = self.setup_controller('control')
         for second in range(30):
@@ -161,13 +233,15 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(events, ['pause_saved', 'finalize'])
         self.assertFalse(calls)
 
-    def test_no_sleep_flag_cannot_disable_production_sleep(self):
+    def test_healthy_production_shield_stays_visible_beyond_the_sleep_grace(self):
         control, calls, _ = self.setup_controller('production')
-        control.policy.config['testSleepEnabled'] = False
-        for second in range(21):
+        for second in range(90):
             control.report(dict(unlocked=True, ready=True), 100 + second)
             control.tick(NOW + second, 100 + second, os.getuid())
-        self.assertEqual(calls, [['/usr/bin/pmset', 'sleepnow']])
+            self.assertTrue(control.policy.blocked(NOW + second))
+        self.assertFalse(calls)
+        self.assertIsNone(control.deadline)
+        self.assertFalse(control.status(NOW + 89, 189)['automaticSleep'])
 
     def test_no_sleep_test_still_stops_if_input_capture_fails(self):
         control, calls, events = self.setup_controller()
@@ -192,22 +266,25 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(events, ['pause_saved', 'finalize'])
 
-    def test_explicit_sleep_in_no_auto_sleep_test_releases_filter_before_pmset(self):
-        control, calls, events = self.setup_controller()
-        control.policy.config['testSleepEnabled'] = False
-        control.report(dict(unlocked=True, ready=True), 100)
-        control.tick(NOW, 100, os.getuid())
-        response = control.request_sleep(NOW, 100)
-        self.assertTrue(response['ok'] and response['sleepPending'])
-        self.assertFalse(calls)
-        control.report(dict(unlocked=True, ready=False), 100.25)
-        control.tick(NOW + .25, 100.25, os.getuid())
-        self.assertFalse(calls)
-        control.tick(NOW + .5, 100.5, os.getuid())
-        self.assertEqual(calls, [['/usr/bin/pmset', 'sleepnow']])
-        control.tick(NOW + .75, 100.75, os.getuid())
-        self.assertFalse(control.stopping)
-        self.assertFalse(events)
+    def test_explicit_sleep_releases_filter_before_pmset_on_a_visible_shield(self):
+        for mode in ('production', 'shield'):
+            with self.subTest(mode=mode):
+                control, calls, events = self.setup_controller(mode)
+                if mode == 'shield':
+                    control.policy.config['testSleepEnabled'] = False
+                control.report(dict(unlocked=True, ready=True), 100)
+                control.tick(NOW, 100, os.getuid())
+                response = control.request_sleep(NOW, 100)
+                self.assertTrue(response['ok'] and response['sleepPending'])
+                self.assertFalse(calls)
+                control.report(dict(unlocked=True, ready=False), 100.25)
+                control.tick(NOW + .25, 100.25, os.getuid())
+                self.assertFalse(calls)
+                control.tick(NOW + .5, 100.5, os.getuid())
+                self.assertEqual(calls, [['/usr/bin/pmset', 'sleepnow']])
+                control.tick(NOW + .75, 100.75, os.getuid())
+                self.assertFalse(control.stopping)
+                self.assertFalse(events)
 
     def test_explicit_stop_cancels_pending_sleep(self):
         control, calls, _ = self.setup_controller()
@@ -252,13 +329,13 @@ class ControllerTests(unittest.TestCase):
         control.tick(NOW + 120, 5, 0)  # login/FileVault screen: no sleep or interception.
         self.assertFalse(calls)
         self.assertFalse(restored.state['paused'])
-        control.recover(6)
+        control.recover(6, NOW + 120)
         self.assertTrue(any('bootstrap' in args for args in calls))
         self.assertTrue(any('kickstart' in args for args in calls))
         self.assertTrue(restored.blocked(NOW + 120))
         control.report(dict(unlocked=True, ready=True), 7)
         control.tick(NOW + 122, 7, os.getuid())
-        self.assertEqual(control.deadline, 27)
+        self.assertIsNone(control.deadline)
 
     def test_reboot_preserves_remaining_extension_then_blocks_again(self):
         before = policy()
@@ -267,6 +344,48 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(restored.blocked(NOW + 120))
         self.assertTrue(restored.blocked(NOW + 900))
         self.assertFalse(restored.extend(NOW + 900)['ok'])
+
+    def test_production_only_starts_the_agent_during_effective_blocks(self):
+        calls = []
+        def execute(args):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, b'state = exited\n', b'')
+        control = runtime.Controller(policy(), execute=execute)
+        control.recover(100, NOW - 301)
+        self.assertEqual(calls, [])
+        control.recover(101, NOW)
+        self.assertEqual([args[1] for args in calls], ['print', 'kickstart'])
+        self.assertNotIn('-k', calls[-1])
+        calls.clear()
+        control.policy.extend(NOW)
+        control.recover(103, NOW + 1)
+        self.assertEqual(calls, [])
+        control.recover(104, NOW + 900)
+        self.assertEqual([args[1] for args in calls], ['print', 'kickstart'])
+        calls.clear()
+        self.assertTrue(control.redeem(core.totp(KEY, int((NOW + 900) // 30)), NOW + 900, 104)['ok'])
+        control.recover(106, NOW + 901)
+        self.assertEqual(calls, [])
+        control.recover(107, NOW + 86400)
+        self.assertEqual([args[1] for args in calls], ['print', 'kickstart'])
+
+    def test_autostart_disabled_waits_for_logout_not_fast_user_switching(self):
+        control, _, events = self.setup_controller('production')
+        uid = control.policy.config['targetUID']
+        control.policy.config['serviceAutoStart'] = False
+        domain = f'gui/{uid}'
+        print_domain = ['/bin/launchctl', 'print', domain]
+        exists = subprocess.CompletedProcess(print_domain, 0, b'', b'')
+        missing = subprocess.CompletedProcess(print_domain, 113, b'', b'Could not find domain for user gui')
+        control.execute = mock.Mock(side_effect=[exists, missing])
+        control.tick(NOW, 100, uid)
+        control.tick(NOW + 2, 102, uid + 1)
+        self.assertEqual(events, [])
+        self.assertFalse(control.policy.state['paused'])
+        control.tick(NOW + 4, 104, 0)
+        self.assertEqual(control.execute.call_args_list, [mock.call(print_domain), mock.call(print_domain)])
+        self.assertEqual(events, ['pause_saved', 'finalize'])
+        self.assertEqual(control.policy.state['reason'], 'autostart_disabled')
 
     def test_reboot_after_test_deadline_cannot_turn_test_into_permanent_protection(self):
         before = policy('shield')
@@ -278,13 +397,61 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(restored.blocked(NOW + 63))
         self.assertEqual(restored.state['reason'], 'test_timeout')
 
-    def test_dead_filter_requests_sleep_without_twenty_second_grace(self):
+    def test_production_waits_for_a_sustained_filter_failure(self):
         control, calls, _ = self.setup_controller('production')
         control.report(dict(unlocked=True, ready=True), 100)
         control.tick(NOW, 100, os.getuid())
-        control.report(dict(unlocked=True, ready=False), 101)
-        control.tick(NOW + 1, 101, os.getuid())
+        for second in range(1, 4):
+            control.report(dict(unlocked=True, ready=False), 100 + second)
+            control.tick(NOW + second, 100 + second, os.getuid())
+            if second < 3:
+                self.assertFalse(calls)
         self.assertEqual(calls, [['/usr/bin/pmset', 'sleepnow']])
+
+    def test_production_sleep_attempt_is_saved_before_pmset_and_failure_pauses(self):
+        control, _, events = self.setup_controller('production')
+        saved = []
+        control.policy.save = saved.append
+        def failed_sleep(args):
+            self.assertEqual(args, ['/usr/bin/pmset', 'sleepnow'])
+            self.assertEqual(saved[-1]['automaticSleepPeriod'], control.policy.current_period(NOW))
+            return subprocess.CompletedProcess(args, 1)
+        control.execute = mock.Mock(side_effect=failed_sleep)
+        for second in range(5):
+            control.report(dict(unlocked=True, ready=False), 100 + second)
+            control.tick(NOW + second, 100 + second, os.getuid())
+        control.execute.assert_called_once()
+        self.assertEqual(saved[-1]['reason'], 'filter_unavailable')
+        self.assertEqual(events, ['pause_saved', 'finalize'])
+
+    def test_production_continued_filter_failure_after_wake_does_not_sleep_again(self):
+        control, calls, events = self.setup_controller('production')
+        for second in range(3):
+            control.report(dict(unlocked=True, ready=False), 100 + second)
+            control.tick(NOW + second, 100 + second, os.getuid())
+        self.assertEqual(len(calls), 1)
+        control.report(dict(unlocked=False, ready=False, woke=True), 110)
+        control.tick(NOW + 10, 110, os.getuid())
+        self.assertFalse(events)
+        for second in range(11, 16):
+            control.report(dict(unlocked=True, ready=False), 100 + second)
+            control.tick(NOW + second, 100 + second, os.getuid())
+        self.assertEqual(calls, [['/usr/bin/pmset', 'sleepnow']])
+        self.assertEqual(control.policy.state['reason'], 'filter_unavailable')
+        self.assertEqual(events, ['pause_saved', 'finalize'])
+
+    def test_production_filter_recovery_after_wake_keeps_the_shield(self):
+        control, calls, events = self.setup_controller('production')
+        for second in range(3):
+            control.report(dict(unlocked=True, ready=False), 100 + second)
+            control.tick(NOW + second, 100 + second, os.getuid())
+        control.report(dict(unlocked=True, ready=True, woke=True), 110)
+        for second in range(10, 18):
+            control.report(dict(unlocked=True, ready=True), 100 + second)
+            control.tick(NOW + second, 100 + second, os.getuid())
+        self.assertEqual(calls, [['/usr/bin/pmset', 'sleepnow']])
+        self.assertFalse(events)
+        self.assertTrue(control.policy.blocked(NOW + 17))
 
     def test_first_heartbeat_allows_appkit_activation_but_cannot_disable_enforcement(self):
         control, calls, _ = self.setup_controller()
@@ -316,7 +483,7 @@ class ControllerTests(unittest.TestCase):
         control.report(dict(unlocked=True, ready=True), 100)
         control.tick(NOW, 100, os.getuid())
         control.tick(NOW + 2, 102, os.getuid())
-        control.recover(105)
+        control.recover(105, NOW + 5)
         self.assertFalse(calls)
         self.assertEqual(events, ['pause_saved', 'finalize'])
 
@@ -324,7 +491,7 @@ class ControllerTests(unittest.TestCase):
         control, calls, _ = self.setup_controller('production')
         control.report(dict(unlocked=True, ready=True), 100)
         control.tick(NOW, 100, os.getuid())
-        control.recover(105)
+        control.recover(105, NOW + 5)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1], 'print')
         self.assertFalse(any('kickstart' in args for args in calls))
@@ -337,7 +504,7 @@ class ControllerTests(unittest.TestCase):
             calls.append(args)
             return subprocess.CompletedProcess(args, 0, b'state = exited\n', b'')
         control.execute = exited
-        control.recover(104)
+        control.recover(104, NOW + 4)
         self.assertEqual(len(calls), 1)
         self.assertEqual(events, ['pause_saved', 'finalize'])
 
@@ -359,7 +526,7 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(calls)
         control.report(dict(unlocked=True, ready=True), 102)
         control.tick(NOW + 3601, 102, os.getuid())
-        self.assertEqual(control.deadline, 122)
+        self.assertIsNone(control.deadline)
 
     def test_expired_test_stops_before_a_sleep_request(self):
         control, calls, events = self.setup_controller()

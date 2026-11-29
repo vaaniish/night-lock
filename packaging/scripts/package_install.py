@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core
 import manage
 
-PUBLIC_APP = Path('/Applications/NightLock.app')
+PUBLIC_APP = manage.PUBLIC_APP
 SOURCE_APP = manage.PROJECT / 'build/NightLock.app'
 
 

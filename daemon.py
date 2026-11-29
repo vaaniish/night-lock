@@ -1,7 +1,6 @@
 #!/usr/bin/python3
 """Privileged NightLock entry point. No action happens merely by importing it."""
 import argparse
-import base64
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -31,11 +30,14 @@ def serve():
         return
     state = json.loads(core.read_secure(core.STATE_DIR / 'state.json', private=True))
     secret_path = core.STATE_DIR / 'secret.json'
-    secret = None
-    if secret_path.exists():
-        secret = base64.b32decode(json.loads(core.read_secure(secret_path, private=True))['secret'])
+    try:
+        secret, confirmation_counter = runtime.read_pairing_secret(secret_path)
+    except FileNotFoundError:
+        secret, confirmation_counter = None, None
     policy = core.Policy(config, secret, state,
-                         lambda value: core.atomic_json(core.STATE_DIR / 'state.json', value))
+                         lambda value: core.atomic_json(core.STATE_DIR / 'state.json', value),
+                         confirmation_counter=confirmation_counter)
+    boot_resume = False if policy.state['paused'] else runtime.resume_after_boot(policy, runtime.boot_session_id())
     if policy.state['paused']:
         runtime.persist_pause(policy.state['reason'])
         runtime.detached_finalizer(config['targetUID'])
@@ -46,7 +48,6 @@ def serve():
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != 0:
             raise SystemExit('Unexpected socket path; refusing to replace it')
         os.unlink(core.SOCKET)
-    boot_resume = runtime.resume_after_boot(policy, runtime.boot_session_id())
     controller = runtime.Controller(policy, boot_resume=boot_resume)
     with runtime.Server(core.SOCKET, controller) as server:
         os.chmod(core.SOCKET, 0o666)

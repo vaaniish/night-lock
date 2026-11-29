@@ -19,6 +19,9 @@ elif (( $# != 0 )); then
     printf 'Usage: %s [--release MAJOR.MINOR.PATCH]\n' "$0" >&2
     exit 2
 fi
+if (( $# == 0 )); then
+    /bin/bash "$project_dir/packaging/prepare-python.sh"
+fi
 mkdir -p "$output_dir"
 staging_dir="$(/usr/bin/mktemp -d "$output_dir/.nightlock-app.XXXXXXXX")"
 trap 'rm -rf -- "$staging_dir"' EXIT
@@ -45,6 +48,7 @@ build_id=hashlib.sha256((Path(sys.argv[1]).parent/'MacOS/NightLock').read_bytes(
 with open(sys.argv[1],'wb') as f:
     plistlib.dump(dict(CFBundleIdentifier='local.nightlock.app', CFBundleName='NightLock',
         CFBundleDisplayName='NightLock', CFBundleExecutable='NightLock', CFBundlePackageType='APPL',
+        CFBundleIconFile='NightLock.icns',
         CFBundleShortVersionString=sys.argv[2], CFBundleVersion=sys.argv[3], LSUIElement=True,
         NSHighResolutionCapable=True, LSMinimumSystemVersion=sys.argv[4],
         NSAccessibilityUsageDescription='NightLock temporarily filters keys only during the nightly shield.',
@@ -52,6 +56,7 @@ with open(sys.argv[1],'wb') as f:
 PY
 mkdir -p "$app_dir/Contents/Resources"
 cp "$project_dir/Resources/Localizations.json" "$app_dir/Contents/Resources/Localizations.json"
+cp "$project_dir/Resources/NightLock.icns" "$app_dir/Contents/Resources/NightLock.icns"
 /usr/bin/codesign --force --sign - --options runtime "$app_dir"
 /usr/bin/codesign --verify --strict "$app_dir"
 rm -rf -- "$output_dir/NightLock.app"

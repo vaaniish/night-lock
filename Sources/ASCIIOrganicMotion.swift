@@ -29,9 +29,6 @@ enum ASCIIOrganicMotion {
         Medusa(side: 1, elevation: -0.025, size: 0.47, beatCount: 4, beatOffset: 3.3,
                bell: .rose, shadow: .violet, gleam: .rose)
     ]
-    private static let centralMedusa =
-        Medusa(side: 0, elevation: 0.19, size: 1.12, beatCount: 6, beatOffset: 0.8,
-               bell: .cyan, shadow: .violet, gleam: .cream)
     private static let suspendedInks: [ASCIIInk] = [.blue, .violet, .cyan]
     private static let plasmaRamp = Array(".,:;~=+*#%@")
     private static let plasmaInks: [ASCIIInk] = [.blue, .violet, .rose, .gold, .cyan]
@@ -46,37 +43,42 @@ enum ASCIIOrganicMotion {
         let turn = angle(for: phase)
         let portrait = smooth(1, 1.75, canvas.halfHeight)
         let landscape = smooth(1, 1.65, canvas.halfWidth)
-        let outerX = canvas.halfWidth * (0.65 + 0.13 * landscape - 0.09 * portrait)
-        let upperX = canvas.halfWidth * (0.51 + 0.03 * portrait)
-        let upperY = 0.50 + 0.12 * portrait - 0.07 * landscape
+        let sideSpace = max(0, canvas.halfWidth - canvas.quietHalfWidth)
+        let verticalSpace = max(0, canvas.halfHeight - canvas.quietHalfHeight)
+        let inSideBands = sideSpace >= verticalSpace
+        let sizeScale = min(1, max(0.30, max(sideSpace, verticalSpace) / 0.57))
+        let sideBandX = canvas.quietHalfWidth + 0.57 * sideSpace
+        let outerX = inSideBands ? sideBandX : canvas.halfWidth * (0.65 - 0.09 * portrait)
+        let upperX = inSideBands ? sideBandX : canvas.halfWidth * (0.51 + 0.03 * portrait)
+        let upperY = inSideBands ? canvas.halfHeight * (0.50 - 0.07 * landscape)
+            : canvas.quietHalfHeight + 0.52 * verticalSpace
+        let lowerY = inSideBands ? canvas.halfHeight * (-0.39 - 0.19 * portrait)
+            : -(canvas.quietHalfHeight + 0.39 * verticalSpace)
         suspendedParticles(turn, in: canvas)
         for medusa in distantMedusae {
-            let center = Point(x: outerX * medusa.side,
-                               y: canvas.halfHeight * (-0.39 - 0.19 * portrait + medusa.elevation))
-            draw(medusa, at: center, turn: turn, in: canvas)
+            let center = Point(x: outerX * medusa.side, y: lowerY + medusa.elevation * sizeScale)
+            draw(medusa, at: center, sizeScale: sizeScale, turn: turn, in: canvas)
         }
         for medusa in medusae {
-            let center = Point(x: upperX * medusa.side,
-                               y: canvas.halfHeight * (upperY + medusa.elevation))
-            draw(medusa, at: center, turn: turn, in: canvas)
+            let center = Point(x: upperX * medusa.side, y: upperY + medusa.elevation * sizeScale)
+            draw(medusa, at: center, sizeScale: sizeScale, turn: turn, in: canvas)
         }
-        draw(centralMedusa, at: Point(x: 0, y: centralMedusa.elevation), turn: turn, in: canvas)
     }
 
-    private static func draw(_ medusa: Medusa, at center: Point, turn: Double, in canvas: ASCIICanvas) {
-        let size = medusa.size
+    private static func draw(_ medusa: Medusa, at center: Point, sizeScale: Double, turn: Double, in canvas: ASCIICanvas) {
+        let size = medusa.size * sizeScale
         let trailPhase = turn + medusa.beatOffset
         let beat = medusa.beatCount * turn + medusa.beatOffset
         let contraction = 0.5 + 0.5 * cos(beat)
         let width = size * (0.43 - 0.059 * contraction)
         let height = size * (0.255 + 0.059 * contraction)
-        let x = center.x + (0.035 + 0.017 * size) * sin(trailPhase)
-        let y = center.y + 0.061 * cos(trailPhase) + size * 0.018 * sin(beat)
+        let x = center.x + sizeScale * (0.035 + 0.017 * size) * sin(trailPhase)
+        let y = center.y + sizeScale * 0.061 * cos(trailPhase) + size * 0.018 * sin(beat)
         let tilt = size * 0.095 * sin(trailPhase + 0.7) - medusa.side * 0.11
         let cosine = cos(tilt)
         let sine = sin(tilt)
         let strength = 0.58 + 0.37 * size
-        // Keep the five silhouettes within the frame budget when the font size reaches its cap.
+        // Keep the silhouettes within the frame budget when the font size reaches its cap.
         let columnStep = max(0.011, canvas.columnStep)
         let rowStep = max(0.018, canvas.rowStep)
 

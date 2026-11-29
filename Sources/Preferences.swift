@@ -1,15 +1,8 @@
 import AppKit
 
-enum DistributionSettings {
-    #if NIGHTLOCK_RELEASE
-    static let testControlsEnabled = false
-    #else
-    static let testControlsEnabled = true
-    #endif
-}
-
 enum InterfaceAccent: String, CaseIterable {
     case mint, blue, violet, amber, coral, graphite
+    case butter, sage, aqua, periwinkle, rose, almond
 
     var labelKey: String { "accent-\(rawValue)" }
 
@@ -20,7 +13,13 @@ enum InterfaceAccent: String, CaseIterable {
         .violet: NSColor(srgbRed: 0.79, green: 0.72, blue: 1, alpha: 1),
         .amber: NSColor(srgbRed: 1, green: 0.81, blue: 0.49, alpha: 1),
         .coral: NSColor(srgbRed: 1, green: 0.71, blue: 0.68, alpha: 1),
-        .graphite: NSColor(srgbRed: 0.81, green: 0.86, blue: 0.89, alpha: 1)
+        .graphite: NSColor(srgbRed: 0.81, green: 0.86, blue: 0.89, alpha: 1),
+        .butter: NSColor(srgbRed: 0.99, green: 0.90, blue: 0.65, alpha: 1),
+        .sage: NSColor(srgbRed: 0.79, green: 0.86, blue: 0.65, alpha: 1),
+        .aqua: NSColor(srgbRed: 0.53, green: 0.90, blue: 0.88, alpha: 1),
+        .periwinkle: NSColor(srgbRed: 0.67, green: 0.70, blue: 0.99, alpha: 1),
+        .rose: NSColor(srgbRed: 0.97, green: 0.70, blue: 0.81, alpha: 1),
+        .almond: NSColor(srgbRed: 0.90, green: 0.80, blue: 0.72, alpha: 1)
     ]
 }
 
@@ -35,9 +34,14 @@ struct ScheduleRevision: Decodable {
 enum AppPreferences {
     static var previewLanguage: String?
     static var previewAccent: InterfaceAccent?
+    static var previewAnimation: ShieldAnimation?
     static var previewSetupCompleted: Bool?
     static var previewAccess: Bool?
     static var setupCompleted: Bool { previewSetupCompleted ?? UserDefaults.standard.bool(forKey: "setupCompleted") }
+    static var keepServiceOnQuit: Bool {
+        get { !UserDefaults.standard.bool(forKey: "stopServiceOnQuit") }
+        set { UserDefaults.standard.set(!newValue, forKey: "stopServiceOnQuit") }
+    }
     static let changed = Notification.Name("local.nightlock.preferences.changed")
     static let languages: [(String, String)] = [
         ("ru", "Русский"), ("en", "English"), ("zh", "中文"), ("hi", "हिन्दी"),
@@ -49,8 +53,23 @@ enum AppPreferences {
         if let previewAccent { return previewAccent }
         return UserDefaults.standard.string(forKey: "interfaceAccent").flatMap(InterfaceAccent.init(rawValue:)) ?? .mint
     }
+    static func saveLanguage(_ code: String) {
+        #if !NIGHTLOCK_RELEASE
+        if previewLanguage != nil { previewLanguage = code; return }
+        #endif
+        UserDefaults.standard.set(code, forKey: "interfaceLanguage")
+        broadcast()
+    }
+    static func saveAccent(_ accent: InterfaceAccent) {
+        #if !NIGHTLOCK_RELEASE
+        if previewAccent != nil { previewAccent = accent; return }
+        #endif
+        UserDefaults.standard.set(accent.rawValue, forKey: "interfaceAccent")
+        broadcast()
+    }
     static var shieldAnimation: ShieldAnimation {
-        UserDefaults.standard.string(forKey: "shieldAnimation").flatMap(ShieldAnimation.init(rawValue:)) ?? .tunnel
+        previewAnimation ?? UserDefaults.standard.string(forKey: "shieldAnimation")
+            .flatMap(ShieldAnimation.init(rawValue:)) ?? .radioWaves
     }
     static func saveShieldAnimation(_ animation: ShieldAnimation) {
         UserDefaults.standard.set(animation.rawValue, forKey: "shieldAnimation")
@@ -78,8 +97,7 @@ enum L10n {
     }
     static func clock(_ minute: Int) -> String { String(format: "%02d:%02d", minute / 60, minute % 60) }
     static func schedule(_ value: NightSchedule) -> String {
-        let zone = value.timeZone == "Etc/GMT-3" ? "UTC+03:00" : value.timeZone
-        let range = "\(clock(value.startMinute))–\(clock(value.endMinute)) · \(zone)"
+        let range = "\(clock(value.startMinute))–\(clock(value.endMinute))"
         return AppPreferences.isRTL ? "\u{2066}" + range + "\u{2069}" : range
     }
     static func date(_ date: Date, zone: String) -> String {

@@ -1,10 +1,9 @@
 """Authenticated local IPC, sleep enforcement, and durable shutdown."""
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import ctypes
 from dataclasses import dataclass
 import fcntl
-import hmac
 import json
 import logging
 import math
@@ -37,7 +36,11 @@ def resume_after_boot(policy, current_boot):
     previous = policy.state.get('sessionBootID')
     changed = bool(previous and previous != current_boot)
     if previous != current_boot or policy.state.get('powerOff') is not None:
-        policy.commit(dict(sessionBootID=current_boot, powerOff=None))
+        state = dict(sessionBootID=current_boot, powerOff=None)
+        if (changed and not policy.state['paused'] and policy.config['mode'] == 'production'
+                and not policy.config.get('serviceAutoStart', True)):
+            state.update(paused=True, reason='autostart_disabled')
+        policy.commit(state)
     return changed
 
 
@@ -52,7 +55,7 @@ def public_state(config, paused, reason=''):
         generation=config['generation'], mode=config['mode'], testUntil=config['testUntil']), 0o644)
 
 
-def persist_pause(reason, uid=None):
+def persist_pause(reason, uid=None, *, guard_pairing=False):
     try:
         config = json.loads(core.read_secure(core.CONFIG))
     except (ValueError, OSError):
@@ -68,9 +71,13 @@ def persist_pause(reason, uid=None):
     # The readable root-owned marker is also the GUI's escape path if IPC dies.
     public_state(config, True, reason)
     try:
-        state = json.loads(core.read_secure(core.STATE_DIR / 'state.json', private=True))
-        state.update(paused=True, reason=reason)
-        core.atomic_json(core.STATE_DIR / 'state.json', state)
+        with pairing_lock() if guard_pairing else nullcontext():
+            state = json.loads(core.read_secure(core.STATE_DIR / 'state.json', private=True))
+            state.update(paused=True, reason=reason)
+            core.atomic_json(core.STATE_DIR / 'state.json', state)
+    except BlockingIOError:
+        # Let pairing finish its private writes. The public pause is already effective.
+        logging.info('Pairing is writing private state; pause marker retained')
     except (ValueError, OSError):
         # Retain damaged state for repair; the public pause marker is sufficient to stop.
         logging.error('Private state unavailable while stopping; pause marker retained')
@@ -105,7 +112,7 @@ def stop_jobs(uid, execute=run):
 
 def detached_finalizer(uid):
     # Separate session: launchd stopping the parent daemon must not kill the finalizer.
-    subprocess.Popen(['/usr/bin/python3', '-I', str(core.INSTALL / 'daemon.py'),
+    subprocess.Popen([str(core.PYTHON), '-I', str(core.INSTALL / 'daemon.py'),
                       '--finalize-stop', str(uid)], start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      env={'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'})
@@ -118,6 +125,24 @@ def peer_uid(connection):
     if function(connection.fileno(), ctypes.byref(uid), ctypes.byref(gid)):
         raise PermissionError('Unknown local client')
     return uid.value
+
+
+def request_pairing_change(command, generation, uid, **payload):
+    data = dict(command=command, generation=generation, targetUID=uid, **payload)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(5)
+        connection.connect(core.SOCKET)
+        if peer_uid(connection) != 0:
+            raise PermissionError('Untrusted pairing service')
+        connection.sendall(json.dumps(data).encode() + b'\n')
+        with connection.makefile('rb') as stream:
+            line = stream.readline(513)
+    if len(line) > 512 or not line.endswith(b'\n'):
+        raise ValueError('Invalid pairing response')
+    result = json.loads(line)
+    if not isinstance(result, dict):
+        raise ValueError('Invalid pairing response')
+    return result
 
 
 def agent_peer(connection):
@@ -148,6 +173,62 @@ def pairing_lock():
         yield
     finally:
         os.close(fd)
+
+
+def read_pairing_secret(path):
+    value = json.loads(core.read_secure(path, private=True, owner=os.geteuid()))
+    counter = value.get('confirmationCounter')
+    if counter is not None and (type(counter) is not int or counter < 0):
+        raise ValueError('Invalid pairing confirmation counter')
+    return base64.b32decode(value['secret']), counter
+
+
+def publish_pairing_status(destination=None):
+    if destination is None:
+        destination = core.RUNTIME.with_name('pairing.json')
+    core.atomic_json(destination, {'paired': os.path.lexists(core.STATE_DIR / 'secret.json')}, 0o644)
+
+
+@contextmanager
+def pairing_status_change():
+    # Hide the old answer before changing the private record. If publishing
+    # fails, settings will see unknown instead of enabling the wrong action.
+    status = core.RUNTIME.with_name('pairing.json')
+    status.unlink(missing_ok=True)
+    try:
+        yield
+    finally:
+        try:
+            publish_pairing_status(status)
+        except OSError:
+            logging.warning('Could not publish authenticator status')
+
+
+def write_pairing_secret(path, encoded):
+    value = dict(secret=encoded)
+    with pairing_status_change():
+        try:
+            core.atomic_json(path, value, create_only=True)
+        except FileExistsError:
+            raise
+        except OSError:
+            # A write may have made the file visible before a directory sync failed.
+            if json.loads(core.read_secure(path, private=True, owner=os.geteuid())) != value:
+                raise
+
+
+def remove_pairing_secret(path, policy, code, now):
+    if error := policy.removal_error(code, now):
+        return dict(ok=False, error=error)
+    with pairing_status_change():
+        path.unlink(missing_ok=True)
+        try:
+            core.sync_directory(path.parent)
+        except OSError:
+            logging.warning('Could not sync the pairing directory after revoking a key')
+    policy.secret = None
+    policy.confirmation_counter = None
+    return dict(ok=True)
 
 
 PAIRING_LIFETIME = 120
@@ -184,6 +265,8 @@ class Controller:
         self.last_wall = None
         self.last_mono = None
         self.session_started = None
+        self.observed_target_login = False
+        self.last_login_check = -math.inf
         self.last_recovery = 0
         self.readiness_since = None
         self.was_ready = False
@@ -197,9 +280,9 @@ class Controller:
         if mono - self.config_checked < 1:
             return
         self.config_checked = mono
-        value = json.loads(core.read_secure(core.CONFIG))
-        core.validate_config(value)
         with self.lock:
+            value = json.loads(core.read_secure(core.CONFIG))
+            core.validate_config(value)
             if value['generation'] == self.policy.config['generation']:
                 self.policy.config = value
 
@@ -237,6 +320,23 @@ class Controller:
             self.deadline = mono + 0.4
             return self.status(now, mono)
 
+    def redeem(self, code, now, mono):
+        with self.lock:
+            if self.stopping:
+                return dict(ok=False, error='not_blocked')
+            result = self.policy.redeem(code, now)
+            if not result['ok']:
+                return result
+            if self.policy.config['mode'] != 'production':
+                self.shutdown('father_code')
+            else:
+                self.enrollment = None
+                self.deadline = None
+                self.sleep_pending = False
+                self.manual_sleep = False
+                self.sleep_error = False
+            return dict(self.status(now, mono), redeemed=True)
+
     def perform_sleep(self, mono):
         try:
             result = self.execute(['/usr/bin/pmset', 'sleepnow'])
@@ -245,14 +345,36 @@ class Controller:
                 logging.error('System sleep request failed')
             else:
                 logging.info('System sleep requested')
+            return result.returncode == 0
         except (OSError, subprocess.SubprocessError):
             self.sleep_error = self.manual_sleep
             logging.exception('System sleep request failed')
+            return False
         finally:
             self.manual_sleep = False
             self.sleep_pending = False
             self.deadline = mono + 20
             self.retry_until = mono + 2
+
+    def handle_production_input(self, now, mono, healthy):
+        if healthy:
+            self.readiness_since = None
+            self.deadline = None
+            self.sleep_pending = False
+            return
+        if self.readiness_since is None:
+            self.readiness_since = mono
+        self.deadline = self.readiness_since + 2
+        self.sleep_pending = mono >= self.deadline - 0.4
+        if mono < self.deadline:
+            return
+        try:
+            claimed = self.policy.claim_automatic_sleep(now)
+        except OSError:
+            logging.exception('Could not save the automatic sleep attempt')
+            claimed = False
+        if not claimed or not self.perform_sleep(mono):
+            self.shutdown('filter_unavailable')
 
     def report(self, data, now_mono):
         with self.lock:
@@ -272,9 +394,15 @@ class Controller:
     def status(self, now, mono):
         with self.lock:
             response = self.policy.status(now)
+            mode = self.policy.config['mode']
+            ready = mono - self.health['at'] < 1.5 and self.health['ready']
+            if mode == 'production':
+                automatic_sleep = response['blocked'] and self.health['unlocked'] and not ready
+            else:
+                automatic_sleep = mode == 'shield' and self.policy.config.get('testSleepEnabled', True)
             response.update(sleepIn=max(0, self.deadline - mono) if self.deadline else 20,
                             sleepPending=self.sleep_pending, sleepError=self.sleep_error,
-                            inputReady=bool(mono-self.health['at'] < 1.5 and self.health['ready']),
+                            inputReady=ready, automaticSleep=automatic_sleep,
                             testSleepEnabled=self.policy.config.get('testSleepEnabled', True))
             return response
 
@@ -282,6 +410,53 @@ class Controller:
         return (not self.stopping and self.policy.secret is None and self.policy.blocked(now)
                 and not self.sleep_pending and mono - self.health['at'] < 1.5
                 and self.health['unlocked'] and self.health['ready'])
+
+    def update_pairing(self, data):
+        # Handler authorizes the peer and holds the controller lock.
+        if self.stopping or self.policy.state['paused'] or self.policy.config['mode'] != 'production':
+            return dict(ok=False, error='pair_active')
+        secret_file = core.STATE_DIR / 'secret.json'
+        remove = data.get('command') == 'unpair'
+        try:
+            with pairing_lock():
+                marker = json.loads(core.read_secure(core.RUNTIME))
+                config = json.loads(core.read_secure(core.CONFIG))
+                core.validate_config(config)
+                generation = self.policy.config['generation']
+                uid = self.policy.config['targetUID']
+                if (marker.get('paused') is not False or marker.get('mode') != 'production'
+                        or config['mode'] != 'production' or marker.get('generation') != generation
+                        or config['generation'] != generation or data.get('generation') != generation
+                        or config['targetUID'] != uid or data.get('targetUID') != uid):
+                    return dict(ok=False, error='pair_active')
+                self.policy.config = config
+                now = time.time()
+                if self.policy.current_period(now) is not None and not self.policy.period_released(now):
+                    return dict(ok=False, error='pair_active')
+                if remove:
+                    result = remove_pairing_secret(secret_file, self.policy, data.get('code'), now)
+                    if result['ok']:
+                        self.enrollment = None
+                    return result
+                if self.policy.secret is not None or os.path.lexists(secret_file):
+                    return dict(ok=False, error='pair_already_configured')
+                encoded = data.get('secret')
+                if not isinstance(encoded, str) or len(encoded) != 32:
+                    return dict(ok=False, error='pair_window_failed')
+                secret = base64.b32decode(encoded)
+                if len(secret) != 20:
+                    return dict(ok=False, error='pair_window_failed')
+                counter = core.matching_totp_counter(secret, data.get('code'), now)
+                if counter is None:
+                    return dict(ok=False, error='pair_invalid_code')
+                self.commit_pairing(secret_file, secret, counter)
+        except FileExistsError:
+            return dict(ok=False, error='pair_already_configured')
+        except BlockingIOError:
+            return dict(ok=False, error='pair_busy')
+        except (OSError, ValueError, KeyError):
+            return dict(ok=False, error='pair_window_failed')
+        return dict(ok=True)
 
     def shield_pair(self, command, code, now, mono):
         # Handler authorizes the peer and holds the controller lock for this operation.
@@ -315,10 +490,11 @@ class Controller:
                 return dict(ok=False, error='pairing_rate_limited', retryAfter=retry_after)
             self.pairing_starts.append(mono)
             self.enrollment = ShieldEnrollment(secrets.token_bytes(20), mono + PAIRING_LIFETIME)
-            night = self.policy.current_night(now)
-            if self.pairing_grace_night != night:
-                self.pairing_grace_night = night
-                self.pairing_grace_until = self.enrollment.expires
+            if self.policy.config['mode'] == 'shield':
+                night = self.policy.current_night(now)
+                if self.pairing_grace_night != night:
+                    self.pairing_grace_night = night
+                    self.pairing_grace_until = self.enrollment.expires
         encoded = base64.b32encode(self.enrollment.secret).decode('ascii')
         uri = 'otpauth://totp/' + quote('NightLock:Mac', safe='') + '?' + urlencode(
             dict(secret=encoded, issuer='NightLock', algorithm='SHA1', digits=6, period=30))
@@ -332,28 +508,21 @@ class Controller:
             return dict(ok=False, error='pairing_rate_limited', retryAfter=1)
         enrollment.attempts += 1
         enrollment.next_attempt = mono + 1
-        counter = int(now // 30)
-        matched = None
-        if isinstance(code, str) and len(code) == 6 and code.isascii() and code.isdecimal():
-            matched = next((value for value in (counter, counter - 1, counter + 1)
-                            if value >= 0 and hmac.compare_digest(core.totp(enrollment.secret, value), code)), None)
+        matched = core.matching_totp_counter(enrollment.secret, code, now)
         if matched is None:
             if enrollment.attempts >= PAIRING_ATTEMPT_LIMIT:
                 self.enrollment = None
                 return dict(ok=False, error='pairing_attempts_exhausted')
             return dict(ok=False, error='pairing_invalid_code')
-        encoded = base64.b32encode(enrollment.secret).decode('ascii')
-        # Consume the confirmation counter before the new secret becomes active.
-        self.policy.commit(dict(lastCounter=matched, failures=[]))
-        try:
-            core.atomic_json(secret_file, dict(secret=encoded))
-        except OSError:
-            # A write may have replaced the file before a directory sync failed.
-            if json.loads(core.read_secure(secret_file, private=True, owner=os.geteuid())) != dict(secret=encoded):
-                raise
-        self.policy.secret = enrollment.secret
-        self.enrollment = None
+        self.commit_pairing(secret_file, enrollment.secret, matched)
         return self.status(now, mono)
+
+    def commit_pairing(self, secret_file, secret, counter):
+        self.policy.commit(dict(lastCounter=counter, failures=[]))
+        write_pairing_secret(secret_file, base64.b32encode(secret).decode('ascii'))
+        self.policy.secret = secret
+        self.policy.confirmation_counter = None
+        self.enrollment = None
 
     def tick(self, now, mono, console_uid):
         with self.lock:
@@ -365,6 +534,9 @@ class Controller:
                 self.shutdown('test_timeout')
                 return
             if self.stopping or self.policy.state['paused']:
+                return
+            if self.autostart_session_ended(mono, console_uid):
+                self.shutdown('autostart_disabled')
                 return
             if self.last_wall is not None and (now - self.last_wall) - (mono - self.last_mono) > 1:
                 self.enrollment = None
@@ -407,6 +579,9 @@ class Controller:
             if mono < self.retry_until:
                 return
             healthy = fresh and self.health['ready']
+            if self.policy.config['mode'] == 'production':
+                self.handle_production_input(now, mono, healthy)
+                return
             if self.readiness_since is None:
                 self.readiness_since = mono
             if healthy:
@@ -425,26 +600,42 @@ class Controller:
             # AppKit activation is asynchronous. Let the new shield become foreground
             # before treating its very first heartbeat as a broken filter.
             if not healthy and not self.sleep_pending and (self.was_ready or mono - self.readiness_since >= 2):
-                if self.policy.config['mode'] == 'shield':
-                    self.shutdown('test_input_unavailable')
-                    return
-                self.deadline = min(self.deadline, mono)
+                self.shutdown('test_input_unavailable')
+                return
             self.sleep_pending = mono >= self.deadline - 0.4
             if mono < self.deadline:
                 return
             # Hold the controller lock across the request: an accepted pause can never race a later sleep.
             self.perform_sleep(mono)
 
-    def recover(self, mono):
+    def autostart_session_ended(self, mono, active_uid):
+        """Detect logout without treating fast user switching as a logout."""
+        if self.policy.config['mode'] != 'production':
+            return False
+        target_uid = self.policy.config['targetUID']
+        if active_uid == target_uid:
+            self.observed_target_login = True
+            return False
+        if (not self.observed_target_login or self.policy.config.get('serviceAutoStart', True)
+                or mono - self.last_login_check < 2):
+            return False
+        self.last_login_check = mono
+        result = self.execute(['/bin/launchctl', 'print', f'gui/{target_uid}'])
+        return result.returncode != 0 and b'Could not find domain' in result.stderr
+
+    def recover(self, mono, now):
         with self.lock:
             if self.stopping or self.policy.state['paused'] or mono - self.last_recovery < 2:
+                return
+            production = self.policy.config['mode'] == 'production'
+            if production and not self.policy.blocked(now):
                 return
             self.last_recovery = mono
             uid = self.policy.config['targetUID']
             target = 'gui/' + str(uid) + '/' + core.AGENT
             result = self.execute(['/bin/launchctl', 'print', target])
             if result.returncode or b'pid = ' not in result.stdout:
-                if self.policy.config['mode'] != 'production':
+                if not production:
                     if self.boot_resume and not self.boot_recovery_attempted:
                         if result.returncode:
                             self.execute(['/bin/launchctl', 'enable', target])
@@ -460,9 +651,11 @@ class Controller:
                     return
                 if result.returncode:
                     self.execute(['/bin/launchctl', 'enable', target])
-                    self.execute(['/bin/launchctl', 'bootstrap', 'gui/' + str(uid),
-                                  '/Library/LaunchAgents/' + core.AGENT + '.plist'])
-                self.execute(['/bin/launchctl', 'kickstart', '-k', target])
+                    loaded = self.execute(['/bin/launchctl', 'bootstrap', 'gui/' + str(uid),
+                                           '/Library/LaunchAgents/' + core.AGENT + '.plist'])
+                    if loaded.returncode:
+                        return
+                self.execute(['/bin/launchctl', 'kickstart', target])
             else:
                 self.boot_recovery_attempted = True
 
@@ -498,12 +691,12 @@ class Handler(socketserver.StreamRequestHandler):
                         result = controller.shield_pair(command, data.get('code'), now, mono)
                     else:
                         result = dict(ok=False, error='untrusted_client')
+                elif command in ('pair_inline', 'unpair'):
+                    result = controller.update_pairing(data) if uid == 0 else dict(ok=False, error='untrusted_client')
                 elif command == 'sleep_now':
                     result = controller.request_sleep(now, mono) if agent_peer(self.connection) else dict(ok=False, error='untrusted_client')
                 elif command == 'redeem':
-                    result = controller.policy.redeem(data.get('code'), now)
-                    if result.get('ok'):
-                        controller.shutdown('father_code')
+                    result = controller.redeem(data.get('code'), now, mono)
                 elif command == 'test_stop':
                     if controller.policy.config['mode'] == 'production':
                         result = dict(ok=False, error='test_only')
@@ -547,10 +740,11 @@ def watchdog(controller):
     while True:
         try:
             uid = console_uid()
-            controller.reload_config(time.monotonic())
-            controller.tick(time.time(), time.monotonic(), uid)
+            now, mono = time.time(), time.monotonic()
+            controller.reload_config(mono)
+            controller.tick(now, mono, uid)
             if uid == controller.policy.config['targetUID']:
-                controller.recover(time.monotonic())
+                controller.recover(mono, now)
         except (OSError, ValueError, subprocess.SubprocessError):
             logging.exception('Enforcement or recovery request failed')
         time.sleep(0.25)

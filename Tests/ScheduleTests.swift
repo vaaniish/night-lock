@@ -26,6 +26,26 @@ struct ScheduleTests {
             precondition(night.isBlocked(at: date(value)) == expected)
         }
 
+        let automatic = NightSchedule(startMinute: night.startMinute, endMinute: night.endMinute, timeZone: "auto")
+        do {
+            try automatic.validate()
+        } catch {
+            preconditionFailure("Automatic time zones must be accepted")
+        }
+        let originalZone = ProcessInfo.processInfo.environment["TZ"]
+        defer {
+            if let originalZone { setenv("TZ", originalZone, 1) } else { unsetenv("TZ") }
+            NSTimeZone.resetSystemTimeZone()
+        }
+        let automaticCheck = date("2026-11-19T07:15:00Z")
+        setenv("TZ", "America/Los_Angeles", 1)
+        NSTimeZone.resetSystemTimeZone()
+        precondition(automatic.isBlocked(at: automaticCheck), "23:15 in Los Angeles is inside the block")
+        setenv("TZ", "Asia/Tokyo", 1)
+        NSTimeZone.resetSystemTimeZone()
+        precondition(!automatic.isBlocked(at: automaticCheck), "16:15 in Tokyo is outside the block")
+        precondition(night.isBlocked(at: date("2026-11-18T20:00:00Z")), "Manual schedules must keep their zone")
+
         let now = date("2026-11-18T20:05:00Z")
         let deadline = now.addingTimeInterval(15 * 60)
         precondition(!night.isBlocked(at: now, allowedUntil: deadline))
@@ -60,6 +80,6 @@ struct ScheduleTests {
             do { try invalid.validate() } catch { rejected = true }
             precondition(rejected)
         }
-        print("PASS: overnight schedule, Moscow time, boundaries, temporary overrides, invalid settings")
+        print("PASS: overnight schedule, automatic and manual time zones, boundaries, temporary overrides, invalid settings")
     }
 }

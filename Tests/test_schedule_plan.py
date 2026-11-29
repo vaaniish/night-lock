@@ -1,7 +1,9 @@
 from datetime import datetime
 import json
 from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 
 import core
 import schedule_plan as plan
@@ -12,7 +14,7 @@ def stamp(value): return datetime.fromisoformat(value).timestamp()
 
 class SchedulePlanTests(unittest.TestCase):
     def setUp(self):
-        self.config = dict(core.default_config(501), scheduleConfigured=True)
+        self.config = dict(core.default_config(501), timeZone='Europe/Moscow', scheduleConfigured=True)
         self.now = stamp('2026-11-18T23:30:00+03:00')
 
     def test_save_defers_the_current_daytime_interval_until_the_next_occurrence(self):
@@ -55,6 +57,18 @@ class SchedulePlanTests(unittest.TestCase):
         self.assertFalse(started.extend(after)['ok'])
         self.assertEqual(started.status(after)['periodEnd'], stamp('2026-11-18T19:00:00+03:00'))
 
+    def test_starting_an_overlapping_window_after_the_retained_end_keeps_the_used_allowance(self):
+        original = dict(self.config, startMinute=1320, endMinute=1380)
+        policy = core.Policy(original, state=dict(core.default_state(), paused=False))
+        self.assertTrue(policy.extend(stamp('2026-11-18T22:05:00+03:00'))['ok'])
+        value, _ = plan.edit(original, False, 1350, 1410, 'Europe/Moscow',
+                             stamp('2026-11-18T22:15:00+03:00'), policy.state['usedNight'],
+                             start_next_day=True)
+        now = stamp('2026-11-18T23:05:00+03:00')
+        restarted = core.Policy(plan.start_current(value, now), state=policy.state)
+        self.assertTrue(restarted.blocked(now))
+        self.assertFalse(restarted.status(now)['extensionAvailable'])
+
     def test_edit_cancels_legacy_future_revision(self):
         pending = dict(startMinute=1200, endMinute=400, timeZone='UTC', effectiveAt=self.now + 60)
         value, _ = plan.edit(dict(self.config, scheduleRevisions=[pending]), True, 1300, 500, 'Asia/Tokyo', self.now)
@@ -78,6 +92,72 @@ class SchedulePlanTests(unittest.TestCase):
         self.assertIsNone(plan.current_period(value, outside))
         tokyo = dict(value, timeZone='Asia/Tokyo')
         self.assertIsNone(plan.current_period(tokyo, inside))
+
+    def test_new_schedule_follows_system_zone_without_saving_again(self):
+        value = core.default_config(501)
+        self.assertEqual(value['timeZone'], 'auto')
+        now = stamp('2026-11-19T21:00:00+00:00')
+        with tempfile.TemporaryDirectory() as folder:
+            localtime = Path(folder) / 'localtime'
+            with mock.patch.object(plan, 'LOCALTIME', localtime, create=True):
+                localtime.symlink_to('/var/db/timezone/zoneinfo/Europe/Moscow')
+                self.assertIsNotNone(plan.current_period(value, now))
+                localtime.unlink()
+                localtime.symlink_to('/var/db/timezone/zoneinfo/America/New_York')
+                self.assertIsNone(plan.current_period(value, now))
+                self.assertIsNotNone(plan.current_period(dict(value, timeZone='Europe/Moscow'), now))
+
+    def test_automatic_schedule_defers_current_window_until_start_now(self):
+        with mock.patch.object(Path, 'readlink', return_value=Path('/var/db/timezone/zoneinfo/Asia/Tokyo')):
+            now = stamp('2026-11-19T05:00:00+09:00')
+            value, _ = plan.edit(self.config, True, 1320, 420, 'auto', now)
+            self.assertIsNone(plan.current_period(value, now))
+            started = plan.start_current(value, now)
+            self.assertEqual(plan.current_period(started, now)[1], stamp('2026-11-19T07:00:00+09:00'))
+
+    def test_changing_system_zone_preserves_active_end_and_used_extension_after_restart(self):
+        seen = []
+        state = dict(core.default_state(), paused=False)
+        value = dict(self.config, timeZone='auto', generation='running')
+        end = stamp('2026-11-19T08:00:00+03:00')
+        with mock.patch.object(Path, 'readlink', return_value=Path('/var/db/timezone/zoneinfo/Europe/Moscow')) as link:
+            policy = core.Policy(value, state=state, save=seen.append)
+            self.assertTrue(policy.extend(self.now)['ok'])
+            link.return_value = Path('/var/db/timezone/zoneinfo/Asia/Tokyo')
+            restored = core.Policy(value, state=json.loads(json.dumps(seen[-1])))
+            self.assertTrue(restored.blocked(end - 1))
+            self.assertFalse(restored.status(end - 1)['extensionAvailable'])
+            self.assertEqual(restored.status(end - 1)['periodEnd'], end)
+            self.assertFalse(restored.blocked(end))
+            self.assertTrue(restored.blocked(stamp('2026-11-19T23:00:00+09:00')))
+
+    def test_timezone_change_does_not_extend_current_window_when_new_local_hours_overlap(self):
+        value = dict(self.config, timeZone='auto', generation='running')
+        policy = core.Policy(value, state=dict(core.default_state(), paused=False))
+        end = stamp('2026-11-19T08:00:00+03:00')
+        with mock.patch.object(Path, 'readlink', return_value=Path('/var/db/timezone/zoneinfo/Europe/Moscow')) as link:
+            self.assertEqual(policy.status(self.now)['periodEnd'], end)
+            link.return_value = Path('/var/db/timezone/zoneinfo/Europe/London')
+            self.assertEqual(policy.status(stamp('2026-11-19T00:00:00+00:00'))['periodEnd'], end)
+            self.assertFalse(policy.blocked(end))
+            self.assertTrue(policy.blocked(stamp('2026-11-19T23:00:00+00:00')))
+
+    def test_automatic_window_already_open_at_apply_waits_even_after_zone_change(self):
+        now = stamp('2026-11-18T21:00:00+00:00')
+        with mock.patch.object(Path, 'readlink', return_value=Path('/var/db/timezone/zoneinfo/Europe/London')) as link:
+            saved, _ = plan.edit(self.config, True, 1380, 480, 'auto', now)
+            link.return_value = Path('/var/db/timezone/zoneinfo/Europe/Moscow')
+            self.assertIsNone(plan.current_period(saved, now + 60))
+            self.assertIsNotNone(plan.current_period(plan.start_current(saved, now + 60), now + 60))
+
+    def test_automatic_window_is_enforced_even_if_the_snapshot_cannot_be_saved(self):
+        value = dict(self.config, timeZone='auto', generation='running')
+        with mock.patch.object(Path, 'readlink', return_value=Path('/var/db/timezone/zoneinfo/Europe/Moscow')), \
+             self.assertLogs(level='ERROR'):
+            policy = core.Policy(value, state=dict(core.default_state(), paused=False),
+                                 save=mock.Mock(side_effect=OSError('disk full')))
+            self.assertTrue(policy.blocked(self.now))
+            self.assertEqual(policy.status(self.now)['periodEnd'], stamp('2026-11-19T08:00:00+03:00'))
 
     def test_paused_schedule_edit_transfers_consumed_extension_to_overlapping_interval(self):
         saved = dict(self.config, startMinute=780, endMinute=1140)

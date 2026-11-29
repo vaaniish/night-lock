@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import ServiceManagement
 
 final class CanvasView: NSView {
     override var isOpaque: Bool { true }
@@ -10,7 +11,7 @@ final class CanvasView: NSView {
     }
 }
 
-final class SurfaceView: NSView {
+class SurfaceView: NSView {
     let inset: CGFloat
     init(inset: CGFloat = 24) {
         self.inset = inset
@@ -37,46 +38,110 @@ final class SurfaceView: NSView {
     }
 }
 
-final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
-    struct Draft {
-        let schedule: NightSchedule
-        let language: String
-        let accent: InterfaceAccent
+final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    static let resultLifetime: TimeInterval = 1.2
+
+    enum ScheduleOutcome: Equatable {
+        case saved, canceled, permissionRequired, accessCheckFailed, failed
+        case deferredUntil(TimeInterval)
+    }
+
+    private struct PairingStatus: Decodable {
+        let paired: Bool
+    }
+
+    private struct ScheduleResponse: Decodable {
+        let ok: Bool
+        let deferredUntil: TimeInterval?
     }
 
     var window: NSWindow?
     var timer: Timer?
     var active = NSTextField(wrappingLabelWithString: "")
-    var feedback = NSTextField(wrappingLabelWithString: "")
-    var applyFeedback = NSTextField(wrappingLabelWithString: "")
+    var feedback = NSTextField(labelWithString: "")
+    private var feedbackKey: String?
+    private var feedbackValue: String?
+    private var feedbackDeadline: TimeInterval?
+    private var pendingScheduleResult: (outcome: ScheduleOutcome, isApply: Bool, duration: TimeInterval)?
     var start = NSTextField(labelWithString: "")
     var end = NSTextField(labelWithString: "")
     var duration = NSTextField(labelWithString: "")
-    var zone = NSComboBox()
     var language = NSPopUpButton()
     var accentPicker = NSPopUpButton()
     var testDuration = NSPopUpButton()
-    var save = NSButton()
-    var startNowButton = NSButton()
+    let save = NightActionButton()
+    let startNowButton = NightActionButton()
     var dial = ScheduleDial()
     var setupSurface: SurfaceView?
     var config: Configuration?
     var saving = false
     var launching = false
     var testActive = false
-    var testButton = NSButton()
-    var pairingButton = NSButton()
-    var pairing = false
-    var busy: Bool { saving || launching || pairing }
+    let testButton = NightActionButton()
+    let pairingButton = NightActionButton()
+    private var settingsWindow: NSWindow?
+    private(set) var pairingStatusLabel = NSTextField(labelWithString: "")
+    private(set) var pairingStatusDot = NSImageView()
+    var pairingOverlay: DashboardPairingOverlay?
+    var busy: Bool { saving || launching || pairingOverlay != nil || uninstallSheetOpen }
+    private var authenticatorPaired: Bool?
+    private var canManageAuthenticator: Bool { !busy && !checkingPermission && !accessSheetOpen }
+    private(set) var accessReady = false
     var waitingForPermission = false
     var checkingPermission = false
     var lastPermissionCheck: TimeInterval = 0
-    // Foundation accepts fixed Etc zones but omits them from its advertised list.
-    let zones = Array(Set(["UTC", "Etc/GMT-3"] + TimeZone.knownTimeZoneIdentifiers)).sorted()
+    private var startedInitialAccessCheck = false
+    private var accessSheetOpen = false
+    private var uninstallSheetOpen = false
+    private var uninstallInProgress = false
+    private var technicalFilterPaused = false
+    var runPermissionHelper: (String, @escaping (Int32?) -> Void) -> Void = DashboardController.runPermissionCommand
+    var runScheduleHelper: (String, @escaping (ScheduleOutcome) -> Void) -> Void = DashboardController.runScheduleCommand
+    var keepServiceOnQuit: () -> Bool = { AppPreferences.keepServiceOnQuit }
+    var terminateDashboard: () -> Void = { NSApp.terminate(nil) }
+    var readServiceAutoStart: () -> Bool? = {
+        (try? loadConfiguration()).map { $0.serviceAutoStart ?? true }
+    }
+    var presentAccessSheet: (NSWindow, @escaping (Bool) -> Void) -> Void = DashboardController.presentPermissionSheet
+    var presentUninstallSheet: (NSWindow, @escaping (Bool) -> Void) -> Void = DashboardController.presentDeletionSheet
+    var runAuthenticatorEnrollment: DashboardPairingOverlay.SubmitCode = PairingSetup.runInline
+    var runAuthenticatorRemoval: DashboardPairingOverlay.VerifyCode = PairingSetup.runRemoval
+    var readRuntime: () -> Marker? = marker
+    var readAuthenticatorPaired: () -> Bool? = {
+        guard let data = try? secureData(installPath + "/pairing.json") else { return nil }
+        return (try? JSONDecoder().decode(PairingStatus.self, from: data))?.paired
+    }
+    var canShowScheduleResult: (NSWindow?) -> Bool = {
+        NSApp.isActive && $0?.isKeyWindow == true && $0?.isVisible == true && $0?.attachedSheet == nil
+    }
 
-    func applicationDidFinishLaunching(_ notification: Notification) { show() }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let loginItem = SMAppService.mainApp
+        if loginItem.status == .enabled || loginItem.status == .requiresApproval {
+            try? loginItem.unregister()
+        }
+        show()
+    }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        updateScheduleResultPresentation()
+        syncAccentPreference()
+        if let settingsWindow, settingsWindow.isVisible {
+            (settingsWindow.contentViewController as? LifecycleSettingsViewController)?.refreshAutoStart()
+        }
+        if startedInitialAccessCheck && !waitingForPermission && pendingScheduleResult == nil {
+            refreshDashboardAccess()
+        }
+    }
+    func windowDidBecomeKey(_ notification: Notification) { updateScheduleResultPresentation() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { show(); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        canCloseDashboard ? .terminateNow : .terminateCancel
+    }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { canCloseDashboard }
+    private var canCloseDashboard: Bool {
+        pairingOverlay?.isSubmitting != true && !uninstallSheetOpen && !uninstallInProgress
+    }
 
     func label(_ key: String, size: CGFloat = 14, weight: NSFont.Weight = .regular, secondary: Bool = false) -> NSTextField {
         let view = NSTextField(wrappingLabelWithString: L10n.text(key))
@@ -88,6 +153,14 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDele
     func column(_ views: [NSView], spacing: CGFloat = 16) -> NSStackView {
         let stack = NSStackView(views: views)
         stack.orientation = .vertical; stack.alignment = AppPreferences.isRTL ? .trailing : .leading; stack.spacing = spacing
+        return stack
+    }
+    func horizontal(_ views: [NSView], spacing: CGFloat, alignment: NSLayoutConstraint.Attribute = .bottom) -> NSStackView {
+        let stack = NSStackView(views: AppPreferences.isRTL ? Array(views.reversed()) : views)
+        stack.orientation = .horizontal
+        stack.userInterfaceLayoutDirection = .leftToRight
+        stack.alignment = alignment
+        stack.spacing = spacing
         return stack
     }
     func size(_ view: NSView, width: CGFloat? = nil, height: CGFloat? = nil) {
@@ -102,9 +175,10 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDele
 
     func makeWindow() -> NSWindow {
         config = try? loadConfiguration()
+        authenticatorPaired = readAuthenticatorPaired()
         let value = config?.displaySchedule
-            ?? NightSchedule(startMinute: 1380, endMinute: 480, timeZone: TimeZone.current.identifier)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 780),
+            ?? NightSchedule(startMinute: 1380, endMinute: 480, timeZone: NightSchedule.systemTimeZone)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "NightLock"; window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -112,16 +186,16 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDele
         window.maxSize = window.frame.size
         window.standardWindowButton(.zoomButton)?.isHidden = true
         window.isReleasedWhenClosed = false
+        window.delegate = self
         buildContent(window, selection: value)
         return window
     }
 
     func buildContent(_ window: NSWindow, selection: NightSchedule) {
+        for button in [save, startNowButton, testButton, pairingButton] { button.removeFromSuperview() }
         let content = CanvasView()
         window.contentView = content
         content.userInterfaceLayoutDirection = AppPreferences.isRTL ? .rightToLeft : .leftToRight
-        let title = NSTextField(labelWithString: "NightLock")
-        title.font = .systemFont(ofSize: 32, weight: .bold)
 
         start = timeLabel(selection.startMinute); end = timeLabel(selection.endMinute)
         dial = ScheduleDial(); dial.start = selection.startMinute; dial.end = selection.endMinute
@@ -136,9 +210,10 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDele
             self.updateDuration()
             self.edited()
         }
-        let from = column([label("start", secondary: true), start], spacing: 6)
-        let until = column([label("end", secondary: true), end], spacing: 6)
-        until.alignment = .trailing
+        let from = column([label("start", secondary: true), start], spacing: 4)
+        let until = column([label("end", secondary: true), end], spacing: 4)
+        from.alignment = AppPreferences.isRTL ? .trailing : .leading
+        until.alignment = AppPreferences.isRTL ? .leading : .trailing
         let timeRow = NSStackView(views: AppPreferences.isRTL ? [until, NSView(), from] : [from, NSView(), until])
         timeRow.userInterfaceLayoutDirection = .leftToRight
         timeRow.spacing = 14
@@ -148,43 +223,27 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDele
         duration.font = .systemFont(ofSize: 17, weight: .semibold)
         duration.textColor = .secondaryLabelColor
         updateDuration()
-        let clock = column([dial, duration], spacing: 4)
-        clock.alignment = .centerX
-        zone = NSComboBox()
-        zone.addItems(withObjectValues: zones.map { $0 == "Etc/GMT-3" ? "UTC+03:00" : $0 })
-        zone.completes = true; zone.numberOfVisibleItems = 12
-        zone.stringValue = selection.timeZone == "Etc/GMT-3" ? "UTC+03:00" : selection.timeZone
-        zone.target = self; zone.action = #selector(edited)
-        zone.delegate = self
-        zone.font = .systemFont(ofSize: 15)
-        zone.isEnabled = !busy; zone.placeholderString = L10n.text("zonehelp")
-        size(zone, width: 386, height: 30)
-        active = label("active", size: 13, secondary: true)
-        let scheduleHead = label("schedule", size: 19, weight: .semibold)
-        save = NightActionButton(title: L10n.text("applySchedule"), target: self, action: #selector(saveSchedule))
+        active = label("appliedSchedule", size: 13, weight: .medium, secondary: true)
+        active.isSelectable = true
+        active.alignment = .center
+        size(timeRow, width: 380)
+        let scheduleStack = column([active, timeRow, dial, duration], spacing: 8)
+        scheduleStack.alignment = .centerX
+        scheduleStack.detachesHiddenViews = true
+        let scheduleCard = SurfaceView(inset: 18)
+        scheduleCard.wrap(scheduleStack)
+
+        save.title = L10n.text("applySchedule")
+        save.target = self
+        save.action = #selector(saveSchedule)
         save.isBordered = false
         save.isEnabled = !busy
-        (save as? NightActionButton)?.emphasized = true
-        applyFeedback = NSTextField(wrappingLabelWithString: "")
-        applyFeedback.font = .systemFont(ofSize: 16, weight: .semibold)
-        applyFeedback.isHidden = true
-        startNowButton = NightActionButton(title: L10n.text("startNow"), target: self, action: #selector(startNow))
+        startNowButton.title = L10n.text("startNow")
+        startNowButton.target = self
+        startNowButton.action = #selector(startNow)
         startNowButton.isBordered = false
-        startNowButton.isHidden = true
-        let actions = NSStackView(views: AppPreferences.isRTL ? [startNowButton, save] : [save, startNowButton])
-        actions.userInterfaceLayoutDirection = .leftToRight
-        actions.spacing = 12
-        actions.detachesHiddenViews = true
-        let scheduleStack = column([scheduleHead, timeRow, clock, label("timezone", weight: .medium),
-                                    zone, active, actions, applyFeedback], spacing: 8)
-        timeRow.widthAnchor.constraint(equalTo: scheduleStack.widthAnchor).isActive = true
-        clock.widthAnchor.constraint(equalTo: scheduleStack.widthAnchor).isActive = true
-        active.widthAnchor.constraint(equalTo: scheduleStack.widthAnchor).isActive = true
-        applyFeedback.widthAnchor.constraint(equalTo: scheduleStack.widthAnchor).isActive = true
-        let scheduleCard = SurfaceView()
-        scheduleCard.wrap(scheduleStack)
-        scheduleCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 530).isActive = true
-        size(scheduleCard, height: 614)
+        startNowButton.isEnabled = false
+        let actions = horizontal([save, startNowButton], spacing: 10)
 
         language = NSPopUpButton()
         for (_, name) in AppPreferences.languages { language.addItem(withTitle: name) }
@@ -198,59 +257,74 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDele
         accentPicker.selectItem(at: InterfaceAccent.allCases.firstIndex(of: AppPreferences.accent) ?? 0)
         accentPicker.target = self
         accentPicker.action = #selector(changeAccent)
-        for picker in [language, accentPicker] { picker.controlSize = .large; size(picker, width: 234, height: 32) }
+        for picker in [language, accentPicker] { picker.controlSize = .large; size(picker, width: 140, height: 32) }
         testDuration = NSPopUpButton()
         testDuration.addItems(withTitles: [L10n.text("testShort"), L10n.text("testLong")])
         testDuration.selectItem(at: UserDefaults.standard.integer(forKey: "testDuration") == 600 ? 1 : 0)
         testDuration.target = self; testDuration.action = #selector(changeTestDuration)
         testDuration.isEnabled = !busy; testDuration.controlSize = .large
-        size(testDuration, width: 234, height: 32)
-        let startTest = NightActionButton(title: L10n.text("testNow"), target: self, action: #selector(testClicked))
-        startTest.isBordered = false; startTest.isEnabled = !busy
-        startTest.emphasized = true
-        testButton = startTest
-        pairingButton = NightActionButton(title: L10n.text("pairSetUp"), target: self, action: #selector(pairAuthenticator))
+        size(testDuration, width: 140, height: 32)
+        testButton.title = L10n.text(testActive ? "cancelTest" : "testNow")
+        testButton.target = self
+        testButton.action = #selector(testClicked)
+        testButton.isBordered = false
+        pairingButton.title = L10n.text("authenticator")
+        pairingButton.target = self
+        pairingButton.action = #selector(pairAuthenticator(_:))
         pairingButton.isBordered = false
-        pairingButton.isEnabled = !busy
-        let preferences = column([label("settingsSection", size: 19, weight: .semibold),
-                                  label("accent", secondary: true), accentPicker,
-                                  label("language", secondary: true), language, pairingButton], spacing: 13)
-        let preferencesCard = SurfaceView()
-        preferencesCard.wrap(preferences)
-        size(preferencesCard, width: 282, height: 267)
-        var sideCards: [NSView] = [preferencesCard]
-        if DistributionSettings.testControlsEnabled {
-            let testCard = SurfaceView()
-            testCard.wrap(column([label("testSection", size: 19, weight: .semibold),
-                                  testDuration, testButton], spacing: 10))
-            size(testCard, width: 282, height: 163)
-            sideCards.append(testCard)
-        }
-        let side = column(sideCards, spacing: 14)
-        let main = NSStackView(views: AppPreferences.isRTL ? [side, scheduleCard] : [scheduleCard, side])
-        main.distribution = .fill
-        main.spacing = 22; main.alignment = .top
-        side.widthAnchor.constraint(equalToConstant: 282).isActive = true
-        scheduleCard.widthAnchor.constraint(equalTo: main.widthAnchor, constant: -304).isActive = true
+        pairingButton.image = AuthenticatorPresentation.qrIcon
+        pairingButton.imagePosition = AppPreferences.isRTL ? .imageRight : .imageLeft
+        pairingButton.userInterfaceLayoutDirection = AppPreferences.isRTL ? .rightToLeft : .leftToRight
+        pairingButton.bezelStyle = .rounded
+        pairingButton.controlSize = .large
+        pairingStatusLabel = NSTextField(labelWithString: "")
+        pairingStatusLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        pairingStatusLabel.alignment = AppPreferences.isRTL ? .right : .left
+        pairingStatusLabel.lineBreakMode = .byTruncatingTail
+        pairingStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        pairingStatusDot = NSImageView()
+        pairingStatusDot.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 7, weight: .regular))
+        pairingStatusDot.setAccessibilityElement(false)
+        size(pairingStatusDot, width: 8, height: 8)
+        let pairingStatus = horizontal([pairingStatusDot, pairingStatusLabel], spacing: 6, alignment: .centerY)
+        let authenticator = column([pairingStatus, pairingButton], spacing: 5)
+        let appearance = horizontal([column([label("accent", size: 13, secondary: true), accentPicker], spacing: 5),
+                                     column([label("language", size: 13, secondary: true), language], spacing: 5),
+                                     authenticator], spacing: 12)
+        let controls = horizontal([actions, NSView(), appearance], spacing: 16)
+
+        feedback = NSTextField(labelWithString: "")
+        feedback.font = .systemFont(ofSize: 12)
+        feedback.textColor = .secondaryLabelColor
+        feedback.lineBreakMode = .byTruncatingTail
+        feedback.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        feedback.widthAnchor.constraint(lessThanOrEqualToConstant: 440).isActive = true
+        let testControls = horizontal([label("testSection", size: 13, secondary: true),
+                                       testDuration, testButton, NSView(), feedback], spacing: 10, alignment: .centerY)
+        let controlsContent = column([controls, testControls], spacing: 12)
+        controls.widthAnchor.constraint(equalTo: controlsContent.widthAnchor).isActive = true
+        testControls.widthAnchor.constraint(equalTo: controlsContent.widthAnchor).isActive = true
+        let controlsCard = SurfaceView(inset: 18)
+        controlsCard.wrap(controlsContent)
 
         setupSurface = nil
-        feedback = NSTextField(wrappingLabelWithString: "")
-        feedback.font = .systemFont(ofSize: 13); feedback.textColor = .secondaryLabelColor
-        feedback.alignment = AppPreferences.isRTL ? .right : .left
-        let stack = column([title, main, feedback], spacing: 18)
+        let stack = column([scheduleCard, controlsCard], spacing: 12)
         stack.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 30),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -30),
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 50),
-            main.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            feedback.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -24)
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 42),
+            scheduleCard.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            controlsCard.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18)
         ])
         setupSurface?.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        window.initialFirstResponder = dial
         updateLabels()
-        updateStartAvailability()
+        renderFeedback()
+        updateActionAvailability()
     }
 
     func show() {
@@ -263,114 +337,356 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDele
         NSApp.setActivationPolicy(.regular)
         AppPreferences.applyAppearance()
         if window == nil { window = makeWindow(); window?.center() }
-        let menu = NSMenu(); let item = NSMenuItem(); let submenu = NSMenu()
-        submenu.addItem(withTitle: L10n.text("quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        item.submenu = submenu; menu.addItem(item); NSApp.mainMenu = menu
+        NSApp.mainMenu = Self.makeMainMenu(accessTarget: self)
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         refreshStatus()
+        beginAccessSetupOnOpen()
+    }
+
+    static func makeMainMenu(accessTarget: DashboardController? = nil) -> NSMenu {
+        let menu = NSMenu()
+        let applicationItem = NSMenuItem()
+        let applicationMenu = NSMenu()
+        let settings = applicationMenu.addItem(withTitle: L10n.text("lifecycleSettings") + "…",
+                                               action: #selector(showLifecycleSettings), keyEquivalent: ",")
+        settings.target = accessTarget
+        let access = applicationMenu.addItem(withTitle: L10n.text("configureAccess"),
+                                             action: #selector(configureAccess), keyEquivalent: "")
+        access.target = accessTarget
+        let uninstall = applicationMenu.addItem(withTitle: L10n.text("uninstallMenu"),
+                                                action: #selector(requestUninstall), keyEquivalent: "")
+        uninstall.target = accessTarget
+        applicationMenu.addItem(.separator())
+        let quit = applicationMenu.addItem(withTitle: L10n.text("quit"), action: #selector(quitRequested), keyEquivalent: "q")
+        quit.target = accessTarget
+        applicationItem.submenu = applicationMenu
+        menu.addItem(applicationItem)
+
+        let editTitle = L10n.text("editMenu")
+        let editItem = NSMenuItem(title: editTitle, action: nil, keyEquivalent: "")
+        let editMenu = NSMenu(title: editTitle)
+        editMenu.addItem(withTitle: L10n.text("cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.text("copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.text("paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.text("selectAll"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        menu.addItem(editItem)
+        return menu
+    }
+
+    @objc func showLifecycleSettings() {
+        guard !busy, !accessSheetOpen else { return }
+        let settings = prepareSettingsWindow()
+        (settings.contentViewController as? LifecycleSettingsViewController)?.refreshAutoStart()
+        settings.makeKeyAndOrderFront(nil)
+    }
+
+    func prepareSettingsWindow() -> NSWindow {
+        if let settingsWindow { return settingsWindow }
+        let content = makeLifecycleSettingsContent()
+        let settings = NSWindow(contentViewController: content)
+        settings.title = L10n.text("lifecycleSettings")
+        settings.styleMask = [.titled, .closable]
+        settings.tabbingMode = .disallowed
+        settings.delegate = self
+        settings.isReleasedWhenClosed = false
+        settings.setContentSize(content.preferredContentSize)
+        settings.center()
+        settingsWindow = settings
+        return settings
+    }
+
+    private func makeLifecycleSettingsContent() -> LifecycleSettingsViewController {
+        LifecycleSettingsViewController(readAutoStart: readServiceAutoStart) { [weak self] enabled, completion in
+            guard let self, !self.busy else { completion(.failed); return }
+            self.setLaunching(true)
+            self.runScheduleHelper("service-autostart \(enabled ? "--enable" : "--disable")") { [weak self] result in
+                self?.setLaunching(false)
+                completion(result)
+            }
+        }
+    }
+
+    @objc func quitRequested() {
+        guard !saving, !launching, canCloseDashboard, !accessSheetOpen else { return }
+        guard !keepServiceOnQuit(), readRuntime()?.paused == false else {
+            terminateDashboard()
+            return
+        }
+        setLaunching(true)
+        runScheduleHelper("stop --target-uid \(getuid()) --json") { [weak self] result in
+            guard let self else { return }
+            self.setLaunching(false)
+            if result == .saved { self.terminateDashboard() }
+            else if result != .canceled { self.showFeedback("quitStopFailed") }
+        }
+    }
+
+    @objc func requestUninstall() {
+        guard !busy, !accessSheetOpen, !uninstallSheetOpen, !checkingPermission,
+              let host = NSApp.keyWindow ?? window, host.attachedSheet == nil else { return }
+        uninstallSheetOpen = true
+        updateActionAvailability()
+        presentUninstallSheet(host) { [weak self, weak host] confirmed in
+            guard let self else { return }
+            self.uninstallSheetOpen = false
+            guard confirmed else { self.updateActionAvailability(); return }
+            self.showFeedback(nil)
+            self.uninstallInProgress = true
+            self.setLaunching(true)
+            self.runScheduleHelper("uninstall --target-uid \(getuid()) --json") { [weak self] result in
+                guard let self else { return }
+                self.uninstallInProgress = false
+                self.setLaunching(false)
+                if result == .saved { self.terminateDashboard() }
+                else if result != .canceled {
+                    self.showFeedback("uninstallFailed")
+                    if let host, host !== self.window, host.isVisible {
+                        let alert = NSAlert()
+                        alert.messageText = L10n.text("uninstallFailed")
+                        alert.beginSheetModal(for: host)
+                    }
+                }
+            }
+        }
+    }
+
+    static func presentDeletionSheet(_ window: NSWindow, completion: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.text("uninstallTitle")
+        alert.informativeText = L10n.text("uninstallDescription")
+        alert.addButton(withTitle: L10n.text("cancel"))
+        alert.addButton(withTitle: L10n.text("uninstallConfirm")).hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { completion($0 == .alertSecondButtonReturn) }
     }
     func startObserving() {
         guard timer == nil else { return }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(accentPreferenceChanged(_:)),
+            name: AppPreferences.changed, object: nil)
         let value = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refreshStatus() }
         timer = value; RunLoop.main.add(value, forMode: .common)
     }
-    deinit { timer?.invalidate() }
+    deinit {
+        timer?.invalidate()
+        DistributedNotificationCenter.default().removeObserver(self)
+    }
     func updateLabels() {
+        let applied: String
         if let config, config.scheduleConfigured == true {
-            active.stringValue = L10n.text("appliedSchedule", L10n.schedule(config.displaySchedule))
+            applied = L10n.text("appliedSchedule", L10n.schedule(config.displaySchedule))
         } else {
-            active.stringValue = ""
+            applied = ""
         }
-        active.isHidden = active.stringValue.isEmpty
+        if active.stringValue != applied { active.stringValue = applied }
+        active.isHidden = applied.isEmpty
     }
     @objc func refreshStatus() {
         config = try? loadConfiguration()
+        refreshAuthenticatorStatus()
         updateLabels()
-        if waitingForPermission && !checkingPermission
+        if waitingForPermission && !checkingPermission && !busy && !accessSheetOpen
             && ProcessInfo.processInfo.systemUptime - lastPermissionCheck >= 2 {
             checkPermissionCapability { [weak self] result in self?.receivedPermissionCheck(result) }
         }
         let previousTest = testActive
-        let value = marker()
-        testActive = DistributionSettings.testControlsEnabled && value?.paused == false && value?.mode == "shield"
+        let value = readRuntime()
+        if let deadline = feedbackDeadline, Date().timeIntervalSince1970 >= deadline { showFeedback(nil) }
+        let filterPaused = value?.paused == true && value?.reason == "filter_unavailable"
+        if filterPaused != technicalFilterPaused {
+            technicalFilterPaused = filterPaused
+            if filterPaused && feedbackDeadline == nil { showFeedback(nil) }
+            else { renderFeedback() }
+        }
+        testActive = value?.paused == false && value?.mode == "shield"
         testButton.title = L10n.text(testActive ? "cancelTest" : "testNow")
         updateStartAvailability()
-        if previousTest && !testActive && value?.paused == true { show() }
+        updateScheduleResultPresentation()
+        if previousTest && !testActive && value?.paused == true {
+            show()
+            if !testButton.isWorking { testButton.showResult(.success, accessibility: "testEnded") }
+        }
     }
     func currentSelection() -> NightSchedule {
-        let selected = zone.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return NightSchedule(startMinute: dial.start, endMinute: dial.end, timeZone: selected == "UTC+03:00" ? "Etc/GMT-3" : selected)
-    }
-    func currentDraft() -> Draft {
-        let selectedLanguage = language.indexOfSelectedItem
-        let code = AppPreferences.languages.indices.contains(selectedLanguage)
-            ? AppPreferences.languages[selectedLanguage].0 : AppPreferences.language
-        let color = (accentPicker.selectedItem?.representedObject as? String)
-            .flatMap(InterfaceAccent.init(rawValue:)) ?? AppPreferences.accent
-        return Draft(schedule: currentSelection(), language: code, accent: color)
+        NightSchedule(startMinute: dial.start, endMinute: dial.end, timeZone: NightSchedule.systemTimeZone)
     }
     func updateDuration() {
         let time = L10n.clock(CircularTime.wrap(dial.end - dial.start))
         duration.stringValue = "\(L10n.text("duration")) · \(time)"
     }
     func updateStartAvailability(at now: Date = Date()) {
-        let draft = currentDraft()
-        let eligible = config?.scheduleConfigured == true && config?.displaySchedule == draft.schedule
-            && draft.language == AppPreferences.language && draft.accent == AppPreferences.accent
-            && draft.schedule.isBlocked(at: now) && !testActive
-        startNowButton.isHidden = !eligible
-        startNowButton.isEnabled = eligible && !busy && !checkingPermission && !waitingForPermission
+        let applied = config?.displaySchedule
+        let eligible = config?.scheduleConfigured == true && applied?.startMinute == dial.start
+            && applied?.endMinute == dial.end && applied?.isBlocked(at: now) == true
+        startNowButton.isEnabled = eligible && accessReady && !testActive && !busy && !checkingPermission
     }
     @objc func edited() {
-        applyFeedback.isHidden = true
+        pendingScheduleResult = nil
+        save.actionState = .idle
+        startNowButton.actionState = .idle
+        showFeedback(nil)
         updateStartAvailability()
     }
-    @objc func controlTextDidChange(_ notification: Notification) { edited() }
-    @objc func changeLanguage() { edited() }
-    @objc func changeAccent() { edited() }
+    @objc func changeLanguage() {
+        let index = language.indexOfSelectedItem
+        guard AppPreferences.languages.indices.contains(index), let window = language.window else { return }
+        AppPreferences.saveLanguage(AppPreferences.languages[index].0)
+        NSApp.mainMenu = Self.makeMainMenu(accessTarget: self)
+        refreshPreferences(in: window)
+        if let settingsWindow {
+            settingsWindow.title = L10n.text("lifecycleSettings")
+            let content = makeLifecycleSettingsContent()
+            settingsWindow.contentViewController = content
+            content.updateWindowSize()
+        }
+    }
+    @objc func changeAccent() {
+        guard let name = accentPicker.selectedItem?.representedObject as? String,
+              let accent = InterfaceAccent(rawValue: name), let window = accentPicker.window else { return }
+        AppPreferences.saveAccent(accent)
+        refreshPreferences(in: window)
+        (settingsWindow?.contentView as? SurfaceView)?.updateSurface()
+    }
+
+    @objc private func accentPreferenceChanged(_ notification: Notification) {
+        syncAccentPreference()
+    }
+
+    private func syncAccentPreference() {
+        guard let content = window?.contentView else { return }
+        UserDefaults.standard.synchronize()
+        let accent = AppPreferences.accent.rawValue
+        guard accentPicker.selectedItem?.representedObject as? String != accent,
+              let item = accentPicker.itemArray.first(where: { $0.representedObject as? String == accent }) else { return }
+        accentPicker.select(item)
+        func redraw(_ view: NSView) {
+            (view as? SurfaceView)?.updateSurface()
+            view.needsDisplay = true
+            for child in view.subviews { redraw(child) }
+        }
+        redraw(content)
+        if let settings = settingsWindow?.contentView { redraw(settings) }
+    }
+    private func refreshPreferences(in window: NSWindow) {
+        let selection = currentSelection()
+        let handle = dial.selected
+        buildContent(window, selection: selection)
+        dial.selected = handle
+    }
+    func showFeedback(_ key: String?, value: String? = nil, deadline: TimeInterval? = nil) {
+        feedbackKey = key
+        feedbackValue = value
+        feedbackDeadline = deadline ?? (technicalFilterPaused && key != nil ? Date().timeIntervalSince1970 + 5 : nil)
+        renderFeedback()
+    }
+    private func renderFeedback() {
+        let message = feedbackKey.map { L10n.text($0, feedbackValue) }
+            ?? (technicalFilterPaused ? L10n.text("technicalFilterPause") : "")
+        feedback.stringValue = message
+        feedback.toolTip = message.isEmpty ? nil : message
+        feedback.isHidden = message.isEmpty
+    }
     @objc func changeTestDuration() {
         UserDefaults.standard.set(testDuration.indexOfSelectedItem == 1 ? 600 : 60, forKey: "testDuration")
     }
-    @objc func pairAuthenticator() {
-        guard !busy else { return }
-        guard marker()?.paused == true else {
-            feedback.stringValue = L10n.text("pairActive")
+    @objc func pairAuthenticator(_ sender: NSButton) {
+        guard canManageAuthenticator, let window = sender.window else { return }
+        refreshAuthenticatorStatus()
+        guard let paired = authenticatorPaired else { return }
+        do {
+            try showAuthenticatorOverlay(in: window, paired: paired)
+        } catch {
+            pairingButton.showResult(.failure, accessibility: "pairFailed")
+            showFeedback("pairFailed")
+        }
+    }
+
+    private func showAuthenticatorOverlay(in window: NSWindow, paired: Bool) throws {
+        guard let content = window.contentView else { return }
+        if let runtime = readRuntime(), !runtime.paused, runtime.mode != "production" {
+            pairingButton.showResult(.failure, accessibility: "pairManageActive")
+            showFeedback("pairManageActive")
             return
         }
-        pairing = true
-        pairingButton.isEnabled = false
-        testButton.isEnabled = false
-        save.isEnabled = false
-        startNowButton.isEnabled = false
-        feedback.stringValue = L10n.text("pairWorking")
-        PairingSetup.run { [weak self] key in
+        let previousFocus = window.firstResponder
+        let completion: (String?) -> Void = { [weak self, weak window, weak previousFocus] result in
             guard let self else { return }
-            self.pairing = false
-            self.pairingButton.isEnabled = !self.busy
-            self.testButton.isEnabled = !self.busy
-            self.save.isEnabled = !self.busy
-            self.updateStartAvailability()
-            self.feedback.stringValue = L10n.text(key)
-        }
-    }
-    @objc func openPermissions() {
-        waitingForPermission = true
-        feedback.stringValue = L10n.text("permissionWaiting")
-        checkingPermission = true
-        // Ask from an independent GUI job, never from an IDE/Terminal responsibility chain.
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let code = Self.permissionCommand("request-permissions")
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.checkingPermission = false
-                self.lastPermissionCheck = 0
-                if code != 0 { self.feedback.stringValue = L10n.text("permissionCheckFailed") }
+            self.pairingOverlay?.removeFromSuperview()
+            self.pairingOverlay = nil
+            if result == "pairDone" { self.authenticatorPaired = true }
+            if result == "pairRemoved" { self.authenticatorPaired = false }
+            self.updateActionAvailability()
+            switch result {
+            case "pairDone": self.pairingButton.showResult(.success, accessibility: result)
+            case "pairRemoved": self.pairingButton.showResult(.removed, accessibility: result)
+            default: break
             }
+            guard let window else { return }
+            if !window.makeFirstResponder(previousFocus) { window.makeFirstResponder(self.dial) }
+        }
+        let overlay = paired
+            ? DashboardPairingOverlay(frame: content.bounds, removeWithCode: runAuthenticatorRemoval, completion: completion)
+            : try DashboardPairingOverlay(frame: content.bounds, submitCode: runAuthenticatorEnrollment, completion: completion)
+        overlay.shouldSubmit = { [weak self, weak overlay] in
+            guard let self, let overlay, self.pairingOverlay === overlay else { return false }
+            self.refreshAuthenticatorStatus()
+            return self.authenticatorPaired == paired && self.pairingOverlay === overlay
+        }
+        pairingOverlay = overlay
+        pendingScheduleResult = nil
+        pairingButton.actionState = .idle
+        showFeedback(nil)
+        updateActionAvailability()
+        overlay.autoresizingMask = [.width, .height]
+        content.addSubview(overlay, positioned: .above, relativeTo: nil)
+        overlay.focusCodeEntry()
+    }
+    func beginAccessSetupOnOpen() {
+        guard window != nil, !startedInitialAccessCheck else { return }
+        startedInitialAccessCheck = true
+        refreshDashboardAccess(offerSetup: true)
+    }
+
+    @objc func configureAccess() {
+        refreshDashboardAccess(offerSetup: true)
+    }
+
+    private func refreshDashboardAccess(offerSetup: Bool = false) {
+        guard window != nil, !busy, !testActive, !checkingPermission, !accessSheetOpen else { return }
+        checkPermissionCapability { [weak self] result in
+            guard let self else { return }
+            self.receivedPermissionCheck(result)
+            if result == false && offerSetup { self.requestAccess() }
         }
     }
+
+    func openPermissions() {
+        waitingForPermission = true
+        checkingPermission = true
+        updateActionAvailability()
+        runPermissionHelper("request-permissions") { [weak self] code in
+            guard let self else { return }
+            self.checkingPermission = false
+            self.lastPermissionCheck = 0
+            if code != 0 {
+                self.waitingForPermission = false
+                self.showFeedback("permissionCheckFailed")
+            }
+            self.updateActionAvailability()
+        }
+    }
+
+    static func runPermissionCommand(_ command: String, completion: @escaping (Int32?) -> Void) {
+        // The installed helper probes from an independent launchd job in the GUI session.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let code = permissionCommand(command)
+            DispatchQueue.main.async { completion(code) }
+        }
+    }
+
     static func permissionCommand(_ command: String) -> Int32? {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.executableURL = URL(fileURLWithPath: installedPython)
         process.arguments = ["-I", installPath+"/manage.py", command]
         process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
         do { try process.run(); process.waitUntilExit(); return process.terminationStatus }
@@ -379,58 +695,101 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDele
     func checkPermissionCapability(_ completion: @escaping (Bool?) -> Void) {
         checkingPermission = true
         lastPermissionCheck = ProcessInfo.processInfo.systemUptime
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let code = Self.permissionCommand("check-permissions")
-            let result: Bool? = code == 0 ? true : code == 2 ? false : nil
-            DispatchQueue.main.async {
-                self?.checkingPermission = false
-                completion(result)
-            }
+        updateActionAvailability()
+        runPermissionHelper("check-permissions") { [weak self] code in
+            self?.checkingPermission = false
+            completion(code == 0 ? true : code == 2 ? false : nil)
         }
     }
-    func receivedPermissionCheck(_ result: Bool?) {
-        waitingForPermission = result != true
+    func receivedPermissionCheck(_ result: Bool?, displayFailure: Bool = true) {
+        accessReady = result == true
         if result == true {
+            waitingForPermission = false
+            if ["permissionCheckFailed", "accessRequiredToApply"].contains(feedbackKey ?? "") { showFeedback(nil) }
             UserDefaults.standard.set(true, forKey: "setupCompleted")
-            feedback.stringValue = L10n.text("permissionReady")
-        } else {
-            feedback.stringValue = L10n.text(result == false ? "permissionWaiting" : "permissionCheckFailed")
+        } else if result == nil {
+            waitingForPermission = false
+            if displayFailure { showFeedback("permissionCheckFailed") }
         }
-        updateStartAvailability()
+        updateActionAvailability()
     }
     func setLaunching(_ value: Bool) {
         launching = value
         updateActionAvailability()
     }
     func updateActionAvailability() {
-        testButton.isEnabled = !busy; save.isEnabled = !busy
-        dial.allowsEditing = !busy; zone.isEnabled = !busy
+        let ready = accessReady && !checkingPermission && !accessSheetOpen
+        testButton.isEnabled = !busy && (ready || testActive)
+        save.isEnabled = !busy && ready
+        save.toolTip = accessReady ? L10n.text("scheduleNextDay") + " " + L10n.text("scheduleStartNowHint")
+            : L10n.text("accessRequiredToApply")
+        save.setAccessibilityHelp(save.toolTip)
+        dial.allowsEditing = !busy
         updateStartAvailability()
-        pairingButton.isEnabled = !busy
+        updateAuthenticatorAvailability()
         testDuration.isEnabled = !busy
         language.isEnabled = !busy
         accentPicker.isEnabled = !busy
     }
+    private func updateAuthenticatorAvailability() {
+        pairingButton.isEnabled = canManageAuthenticator && authenticatorPaired != nil
+        pairingButton.idleIconColor = authenticatorPaired == true ? NightActionButton.successColor : nil
+        let (key, color) = AuthenticatorPresentation.status(for: authenticatorPaired)
+        let status = L10n.text(key)
+        if pairingStatusLabel.stringValue != status { pairingStatusLabel.stringValue = status }
+        pairingStatusLabel.textColor = color
+        pairingStatusDot.contentTintColor = color
+        pairingStatusLabel.toolTip = status
+        pairingButton.toolTip = status
+        pairingButton.setAccessibilityHelp(status)
+    }
+    private func refreshAuthenticatorStatus() {
+        guard pairingOverlay?.isSubmitting != true else { return }
+        let paired = readAuthenticatorPaired()
+        if authenticatorPaired != paired {
+            authenticatorPaired = paired
+            updateAuthenticatorAvailability()
+        }
+        guard let overlay = pairingOverlay else { return }
+        if let paired, paired != overlay.isRemoval {
+            overlay.dismiss()
+        } else {
+            overlay.isOperationAvailable = paired != nil
+        }
+    }
     @objc func testClicked() {
-        guard DistributionSettings.testControlsEnabled, !busy, !checkingPermission else { return }
+        guard testButton.isEnabled else { return }
+        showFeedback(nil)
         if let current = marker(), !current.paused {
-            guard current.mode == "shield" else { feedback.stringValue = L10n.text("testBusy"); return }
+            guard current.mode == "shield" else {
+                testButton.showResult(.failure, accessibility: "testBusy")
+                return
+            }
+            testButton.setActionState(.working, accessibility: "preparing")
+            setLaunching(true)
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let result = try? request(["command": "test_stop"])
                 DispatchQueue.main.async {
                     guard let self = self else { return }
-                    if result?.ok == true { self.testActive = false; self.show() }
-                    else { self.feedback.stringValue = L10n.text("failed") }
+                    self.setLaunching(false)
+                    if result?.ok == true {
+                        self.testActive = false
+                        self.show()
+                        self.testButton.showResult(.success, accessibility: "testEnded")
+                    } else {
+                        self.testButton.showResult(.failure, accessibility: "testStopFailed")
+                    }
                 }
             }
             return
         }
         let selection = currentSelection()
-        guard (try? selection.validate()) != nil, zones.contains(selection.timeZone) else {
-            feedback.stringValue = L10n.text("invalid"); return
+        guard (try? selection.validate()) != nil else {
+            testButton.showResult(.failure, accessibility: "invalid")
+            return
         }
+        testButton.setActionState(.working, accessibility: "preparing")
         setLaunching(true)
-        feedback.stringValue = L10n.text("preparing")
         checkPermissionCapability { [weak self] result in
             guard let self = self else { return }
             if result == true {
@@ -438,7 +797,9 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDele
                 self.launchTest(selection)
             } else {
                 self.setLaunching(false)
-                self.receivedPermissionCheck(result)
+                self.receivedPermissionCheck(result, displayFailure: false)
+                self.testButton.showResult(.failure,
+                    accessibility: result == false ? "accessRequiredToApply" : "permissionCheckFailed")
                 if result == false { self.requestAccess() }
             }
         }
@@ -446,7 +807,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDele
     func launchTest(_ selection: NightSchedule) {
         let duration = testDuration.indexOfSelectedItem == 1 ? 600 : 60
         let quote: (String) -> String = { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        let command = "/usr/bin/python3 -I " + quote(installPath+"/manage.py")
+        let command = quote(installedPython) + " -I " + quote(installPath+"/manage.py")
             + " launch-test --start-minute \(selection.startMinute) --end-minute \(selection.endMinute) --time-zone " + quote(selection.timeZone)
             + " --duration \(duration)"
         let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
@@ -462,7 +823,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDele
                 process.waitUntilExit(); success = process.terminationStatus == 0
                 let message = String(data: data, encoding: .utf8) ?? ""
                 denied = message.contains("macOS") || message.contains("Keyboard-filter permission")
-                canceled = message.contains("-128")
+                canceled = message.contains("(-128)")
             }
             catch { }
             DispatchQueue.main.async {
@@ -471,118 +832,283 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSComboBoxDele
                 if success {
                     UserDefaults.standard.set(true, forKey: "setupCompleted")
                     self.testActive = true
+                    self.testButton.showResult(.success, accessibility: "testRunning")
                     self.window?.orderOut(nil)
-                    self.feedback.stringValue = ""
-                } else if canceled { self.feedback.stringValue = L10n.text("canceled") }
-                else if denied { self.waitingForPermission = true; self.requestAccess() }
-                else { self.feedback.stringValue = L10n.text("testFailed") }
+                } else if canceled {
+                    self.testButton.actionState = .idle
+                } else {
+                    let key = denied ? "accessRequiredToApply" : "testFailed"
+                    self.testButton.showResult(.failure, accessibility: key)
+                    if denied {
+                        self.receivedPermissionCheck(false, displayFailure: false)
+                        self.requestAccess()
+                    }
+                }
             }
         }
     }
     func requestAccess() {
-        guard let window = window else { return }
-        let alert = NSAlert()
-        alert.messageText = L10n.text("permissionTitle")
-        alert.informativeText = L10n.text("permissionRepairText")
-        alert.addButton(withTitle: L10n.text("grant"))
-        alert.addButton(withTitle: L10n.text("cancel"))
-        alert.beginSheetModal(for: window) { [weak self] response in
-            if response == .alertFirstButtonReturn { self?.openPermissions() }
-        }
-    }
-    @objc func saveSchedule() {
-        guard !busy, !checkingPermission else { return }
-        let draft = currentDraft()
-        guard (try? draft.schedule.validate()) != nil, zones.contains(draft.schedule.timeZone) else {
-            showApplyFeedback("invalid", color: .systemOrange)
-            return
-        }
-        let command = "schedule --start-minute \(draft.schedule.startMinute) --end-minute \(draft.schedule.endMinute)"
-            + " --time-zone " + Self.shellQuote(draft.schedule.timeZone) + " --target-uid \(getuid()) --arm"
-        if marker()?.paused == false {
-            performScheduleCommand(command, applying: draft)
-        } else {
-            authorizeScheduleAction(command, applying: draft)
-        }
-    }
-
-    @objc func startNow() {
-        updateStartAvailability()
-        guard !startNowButton.isHidden, startNowButton.isEnabled else { return }
-        authorizeScheduleAction("start-now --target-uid \(getuid())", applying: nil)
-    }
-
-    func authorizeScheduleAction(_ command: String, applying draft: Draft?) {
-        setLaunching(true)
-        showApplyFeedback("preparing", color: .secondaryLabelColor)
-        checkPermissionCapability { [weak self] result in
+        guard let window, !accessSheetOpen else { return }
+        accessSheetOpen = true
+        updateActionAvailability()
+        presentAccessSheet(window) { [weak self] granted in
             guard let self else { return }
-            self.setLaunching(false)
-            if result == true {
+            self.accessSheetOpen = false
+            if granted { self.openPermissions() }
+            else {
                 self.waitingForPermission = false
-                self.performScheduleCommand(command, applying: draft)
-            } else {
-                self.applyFeedback.isHidden = true
-                self.receivedPermissionCheck(result)
-                if result == false { self.requestAccess() }
+                self.updateActionAvailability()
             }
         }
     }
 
-    func showApplyFeedback(_ key: String, color: NSColor) {
-        applyFeedback.stringValue = L10n.text(key)
-        applyFeedback.textColor = color
-        applyFeedback.isHidden = false
+    static func presentPermissionSheet(_ window: NSWindow, completion: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = L10n.text("accessOnboardingTitle")
+        alert.informativeText = L10n.text("accessOnboardingText")
+        alert.addButton(withTitle: L10n.text("openAccessibility"))
+        alert.addButton(withTitle: L10n.text("accessLater"))
+        alert.beginSheetModal(for: window) { response in
+            completion(response == .alertFirstButtonReturn)
+        }
+    }
+    @objc func saveSchedule() {
+        guard save.isEnabled else { return }
+        let selection = currentSelection()
+        guard (try? selection.validate()) != nil else {
+            save.showResult(.failure, accessibility: "invalid")
+            showFeedback("invalid")
+            return
+        }
+        let command = "schedule --start-minute \(selection.startMinute) --end-minute \(selection.endMinute)"
+            + " --target-uid \(getuid()) --arm"
+        authorizeScheduleAction(command, applyingSchedule: true)
+    }
+
+    @objc func startNow() {
+        updateStartAvailability()
+        guard startNowButton.isEnabled else { return }
+        authorizeScheduleAction("start-now --target-uid \(getuid())", applyingSchedule: false)
+    }
+
+    func authorizeScheduleAction(_ command: String, applyingSchedule: Bool) {
+        pendingScheduleResult = nil
+        showFeedback(nil)
+        (applyingSchedule ? save : startNowButton).setActionState(.working,
+            accessibility: applyingSchedule ? "saving" : "startNow")
+        setLaunching(true)
+        checkPermissionCapability { [weak self] result in
+            guard let self else { return }
+            if result == true {
+                self.waitingForPermission = false
+                self.performScheduleCommand(command, applyingSchedule: applyingSchedule)
+            } else {
+                self.finishScheduleAction(result == false ? .permissionRequired : .accessCheckFailed,
+                                          applyingSchedule: applyingSchedule)
+            }
+        }
+    }
+
+    func showScheduleSaved(dismissAfter interval: TimeInterval = DashboardController.resultLifetime) {
+        pendingScheduleResult = nil
+        showFeedback(nil)
+        save.showResult(.success, accessibility: "scheduleSaved", for: interval)
     }
 
     static func shellQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    func performScheduleCommand(_ arguments: String, applying draft: Draft?) {
+    private func performScheduleCommand(_ arguments: String, applyingSchedule: Bool) {
         saving = true
+        launching = false
         updateActionAvailability()
-        showApplyFeedback(draft == nil ? "preparing" : "saving", color: .secondaryLabelColor)
-        let command = "/usr/bin/python3 -I " + Self.shellQuote(installPath + "/manage.py") + " " + arguments
+        runScheduleHelper(arguments) { [weak self] result in
+            self?.finishScheduleAction(result, applyingSchedule: applyingSchedule)
+        }
+    }
+
+    func updateScheduleResultPresentation() {
+        guard let result = pendingScheduleResult, canShowScheduleResult(window) else { return }
+        pendingScheduleResult = nil
+        let button = result.isApply ? save : startNowButton
+        switch result.outcome {
+        case .saved:
+            button.showResult(.success, accessibility: result.isApply ? "scheduleSaved" : "on", for: result.duration)
+        case .deferredUntil(let deadline):
+            button.actionState = .idle
+            guard deadline > Date().timeIntervalSince1970 else { return }
+            let time = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute],
+                from: Date(timeIntervalSince1970: deadline))
+            showFeedback("startDeferredUntil", value: L10n.clock((time.hour ?? 0) * 60 + (time.minute ?? 0)),
+                         deadline: deadline)
+        case .canceled:
+            button.actionState = .idle
+        case .permissionRequired, .accessCheckFailed:
+            let key = result.outcome == .permissionRequired ? "accessRequiredToApply" : "permissionCheckFailed"
+            button.showResult(.failure, accessibility: key, for: result.duration)
+            showFeedback(key)
+        case .failed:
+            button.showResult(.failure, accessibility: result.isApply ? "failed" : "startFailed", for: result.duration)
+        }
+    }
+
+    func finishScheduleAction(_ result: ScheduleOutcome, applyingSchedule: Bool,
+                              dismissAfter duration: TimeInterval = DashboardController.resultLifetime) {
+        saving = false
+        launching = false
+        if result == .permissionRequired || result == .accessCheckFailed {
+            accessReady = false
+            waitingForPermission = false
+        }
+        showFeedback(nil)
+        let button = applyingSchedule ? save : startNowButton
+        let canPresent = canShowScheduleResult(window)
+        if result == .canceled || !canPresent { button.actionState = .idle }
+        // Starting a live block already changes the screen. Avoid replaying a
+        // stale success badge if the dashboard next returns hours later.
+        pendingScheduleResult = result != .canceled && (result != .saved || applyingSchedule || canPresent)
+            ? (result, applyingSchedule, duration) : nil
+        updateActionAvailability()
+        refreshStatus()
+    }
+
+    static func runScheduleCommand(_ arguments: String, completion: @escaping (ScheduleOutcome) -> Void) {
+        let command = Self.shellQuote(installedPython) + " -I " + Self.shellQuote(installPath + "/manage.py") + " " + arguments
         let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         let script = "do shell script \"" + escaped + "\" with administrator privileges"
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).async {
             let process = Process(); let output = Pipe(); let errors = Pipe()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
             process.arguments = ["-e", script]; process.standardOutput = output; process.standardError = errors
-            var success = false
-            var canceled = false
-            var denied = false
+            var result = ScheduleOutcome.failed
             do {
                 try process.run()
                 let data = output.fileHandleForReading.readDataToEndOfFile()
                 let error = errors.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
-                let response = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                success = process.terminationStatus == 0 && response?["ok"] as? Bool == true
-                let message = String(data: error, encoding: .utf8) ?? ""
-                canceled = message.contains("-128")
-                denied = message.contains("macOS")
+                result = scheduleOutcome(status: process.terminationStatus, output: data, error: error)
             } catch { }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.saving = false
-                if success, let draft {
-                    UserDefaults.standard.set(draft.language, forKey: "interfaceLanguage")
-                    UserDefaults.standard.set(draft.accent.rawValue, forKey: "interfaceAccent")
-                    AppPreferences.broadcast()
-                    self.config = try? loadConfiguration()
-                    if let window = self.window { self.buildContent(window, selection: draft.schedule) }
-                    self.showApplyFeedback("allApplied", color: ShieldDesign.accent)
-                } else if success {
-                    self.applyFeedback.isHidden = true
-                } else {
-                    self.showApplyFeedback(canceled ? "canceled" : (draft == nil ? "startFailed" : "failed"), color: .systemOrange)
-                    if denied { self.requestAccess() }
-                }
-                self.updateActionAvailability()
-                self.refreshStatus()
-            }
+            let completed = result
+            DispatchQueue.main.async { completion(completed) }
         }
+    }
+
+    static func scheduleOutcome(status: Int32, output: Data, error: Data) -> ScheduleOutcome {
+        if status == 0, let response = try? JSONDecoder().decode(ScheduleResponse.self, from: output) {
+            if response.ok { return .saved }
+            if let deadline = response.deferredUntil, deadline.isFinite, deadline > 0 { return .deferredUntil(deadline) }
+        }
+        let message = String(decoding: error, as: UTF8.self)
+        if message.contains("(-128)") { return .canceled }
+        if message.contains("permission_required:") { return .permissionRequired }
+        return .failed
+    }
+}
+
+final class LifecycleSettingsViewController: NSViewController {
+    typealias SetAutoStart = (Bool, @escaping (DashboardController.ScheduleOutcome) -> Void) -> Void
+    private let width: CGFloat = 390
+    private let inset: CGFloat = 20
+    private let readAutoStart: () -> Bool?
+    private let setAutoStart: SetAutoStart
+    private var updatingAutoStart = false
+    private let login = NSButton()
+    private let feedback = NSTextField(wrappingLabelWithString: "")
+    private let quitMode = NSPopUpButton()
+    private let quitDetails = NSTextField(wrappingLabelWithString: "")
+    private let stack = NSStackView()
+
+    init(readAutoStart: @escaping () -> Bool?, setAutoStart: @escaping SetAutoStart) {
+        self.readAutoStart = readAutoStart
+        self.setAutoStart = setAutoStart
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func loadView() {
+        let surface = SurfaceView(inset: inset)
+        login.setButtonType(.switch)
+        login.title = L10n.text("openAtLogin")
+        login.identifier = NSUserInterfaceItemIdentifier("l10n.openAtLogin")
+        login.target = self
+        login.action = #selector(changeAutoStart)
+        feedback.font = .systemFont(ofSize: 12)
+        feedback.stringValue = L10n.text("openAtLoginFailed")
+        feedback.textColor = NightActionButton.failureColor
+        feedback.identifier = NSUserInterfaceItemIdentifier("l10n.openAtLoginFailed")
+        let quitTitle = NSTextField(labelWithString: L10n.text("quitBehavior"))
+        quitTitle.font = .systemFont(ofSize: 13, weight: .semibold)
+        quitMode.addItems(withTitles: [L10n.text("quitKeepService"), L10n.text("quitStopService")])
+        quitMode.identifier = NSUserInterfaceItemIdentifier("l10n.quitBehavior")
+        quitMode.selectItem(at: AppPreferences.keepServiceOnQuit ? 0 : 1)
+        quitMode.target = self
+        quitMode.action = #selector(changeQuitMode)
+        quitDetails.textColor = .secondaryLabelColor
+        quitDetails.font = .systemFont(ofSize: 12)
+        for control in [login, feedback, quitTitle, quitMode, quitDetails] as [NSView] {
+            stack.addArrangedSubview(control)
+        }
+        stack.orientation = .vertical
+        stack.alignment = AppPreferences.isRTL ? .trailing : .leading
+        stack.detachesHiddenViews = true
+        stack.spacing = 10
+        stack.userInterfaceLayoutDirection = AppPreferences.isRTL ? .rightToLeft : .leftToRight
+        surface.wrap(stack)
+        NSLayoutConstraint.activate([
+            surface.widthAnchor.constraint(equalToConstant: width),
+            feedback.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
+            quitMode.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            quitDetails.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+        feedback.preferredMaxLayoutWidth = width - 2 * inset
+        quitDetails.preferredMaxLayoutWidth = width - 2 * inset
+        view = surface
+        refreshAutoStart()
+        updateQuitDetails()
+        updateWindowSize()
+    }
+
+    func refreshAutoStart(failed: Bool = false) {
+        guard isViewLoaded, !updatingAutoStart else { return }
+        let enabled = readAutoStart()
+        login.isEnabled = enabled != nil
+        login.state = enabled == true ? .on : .off
+        feedback.isHidden = !failed
+        updateWindowSize()
+    }
+
+    func updateWindowSize() {
+        let size = NSSize(width: width, height: stack.fittingSize.height + 2 * inset)
+        preferredContentSize = size
+        guard let window = view.window, view.bounds.size != size else { return }
+        let frameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: size)).size
+        let frame = NSRect(x: window.frame.minX, y: window.frame.maxY - frameSize.height,
+                           width: frameSize.width, height: frameSize.height)
+        window.setFrame(frame, display: window.isVisible)
+    }
+
+    @objc private func changeAutoStart() {
+        guard !updatingAutoStart, login.isEnabled else { return }
+        updatingAutoStart = true
+        login.isEnabled = false
+        feedback.isHidden = true
+        updateWindowSize()
+        setAutoStart(login.state == .on) { [weak self] result in
+            guard let self else { return }
+            self.updatingAutoStart = false
+            self.refreshAutoStart(failed: result != .saved && result != .canceled)
+        }
+    }
+
+    @objc private func changeQuitMode() {
+        AppPreferences.keepServiceOnQuit = quitMode.indexOfSelectedItem == 0
+        updateQuitDetails()
+        updateWindowSize()
+    }
+
+    private func updateQuitDetails() {
+        quitDetails.stringValue = L10n.text(quitMode.indexOfSelectedItem == 0 ? "quitKeepDescription" : "quitStopDescription")
     }
 }

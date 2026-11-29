@@ -20,6 +20,8 @@ mkdir -p "$stage/payload" "$stage/scripts/build" "$stage/image"
 /usr/bin/ditto "$app" "$stage/payload/NightLock.app"
 # Root-owned script resources provide a trusted copy for the internal helper.
 /usr/bin/ditto "$stage/payload/NightLock.app" "$stage/scripts/build/NightLock.app"
+/bin/bash "$packaging_dir/prepare-python.sh" "$stage/scripts/build/python"
+"$stage/scripts/build/python/bin/python3" -BI -c 'import ctypes, hashlib, plistlib, zoneinfo'
 payload_version="$(/usr/bin/plutil -extract CFBundleVersion raw "$stage/payload/NightLock.app/Contents/Info.plist")"
 if [[ $payload_version != "$version" ]]; then
     printf 'Built app version %s does not match package version %s.\n' "$payload_version" "$version" >&2

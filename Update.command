@@ -4,7 +4,7 @@ project_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 cd "$project_dir"
 trap 'printf "\nОбновление не завершено. Защита не запускалась.\nНажмите Enter, чтобы закрыть окно.\n"; read -r' ERR
 printf 'NightLock: установка исправлений БЕЗ запуска блокировки.\nКлавиатура и сон не затрагиваются. Защита останется выключенной.\nПароль администратора вводится только здесь, в Терминале.\n\n'
-if [ ! -d "$project_dir/build/NightLock.app" ]; then
+if [[ ! -d $project_dir/build/NightLock.app || ! -x $project_dir/build/python/bin/python3 ]]; then
     bash "$project_dir/build.sh"
 fi
 if [ -d '/Library/Application Support/NightLock' ]; then

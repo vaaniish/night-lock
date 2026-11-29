@@ -1,178 +1,714 @@
 import Foundation
 
 enum ASCIIPlanetaryMotion {
-    static func earth(_ phase: Double, in canvas: ASCIICanvas) {
-        let cycle = turn(phase)
-        let angle = 0.20 - cycle
-        let rotationCosine = cos(angle)
-        let rotationSine = sin(angle)
-        let axialTilt = 0.16
-        let tiltCosine = cos(axialTilt)
-        let tiltSine = sin(axialTilt)
-        let aspect = max(canvas.halfWidth, canvas.halfHeight)
-        let smallDisplay = ramp(0.048, 0.13, canvas.rowStep)
-        let radius = 0.82 + 0.04 * ramp(1, 1.4, aspect) - 0.13 * smallDisplay
-        let cloudDrift = 0.17 * sin(cycle)
-        let atlas = earthAtlas
-        let moonRadius = max(0.14, min(0.21, 1.65 * canvas.rowStep))
-        let orbitInset = moonRadius + max(0.065, 2.6 * canvas.rowStep)
-        let majorSpan = max(0, aspect - orbitInset)
-        let minorSpan = max(0, 1 - orbitInset)
-        // Use the corners on square displays and follow the long axis on rectangular ones.
-        let skew = 0.40 + 0.94 * ramp(1, 1.42, aspect)
-        let majorPhase = 0.5 * atan2(minorSpan * minorSpan * sin(2 * skew),
-                                     majorSpan * majorSpan + minorSpan * minorSpan * cos(2 * skew))
-        let orbit = cycle + majorPhase + 0.24
-        let along = majorSpan * cos(orbit)
-        let across = minorSpan * cos(orbit - skew)
-        let portrait = canvas.halfHeight > canvas.halfWidth
-        let moonX = portrait ? across : along
-        let moonY = portrait ? along : across
-        let moonInFront = sin(orbit - majorPhase) > 0
-        let glyphClearance = 0.26 * canvas.columnStep
+    enum Planet: String, CaseIterable {
+        case sun, mercury, venus, earth, mars, jupiter, saturn, uranus, neptune
 
-        drawStars(cycle, in: canvas, earthRadius: radius, moonX: moonX, moonY: moonY, moonRadius: moonRadius)
-
-        scan(canvas, width: radius, height: radius) { x, y, grain in
-            let sphereX = x / radius
-            let sphereY = y / radius
-            let distanceSquared = sphereX * sphereX + sphereY * sphereY
-            guard distanceSquared <= 1 else { return }
-            // Glyphs are batched by color, so mask the occulted samples before plotting.
-            guard !moonInFront || hypot(x - moonX, y - moonY) > moonRadius + glyphClearance else { return }
-
-            let sphereZ = sqrt(1 - distanceSquared)
-            let globeY = sphereY * tiltCosine + sphereZ * tiltSine
-            let untiltedZ = sphereZ * tiltCosine - sphereY * tiltSine
-            let globeX = sphereX * rotationCosine + untiltedZ * rotationSine
-            let globeZ = untiltedZ * rotationCosine - sphereX * rotationSine
-            let longitude = atan2(globeX, globeZ) * 180 / .pi
-            let latitude = asin(min(1, max(-1, globeY))) * 180 / .pi
-            let tile = atlas[atlasIndex(longitude, latitude)]
-
-            let sun = -0.76 * sphereX + 0.28 * sphereY + 0.59 * sphereZ
-            let daylight = ramp(-0.12, 0.77, sun)
-            let dark = 1 - ramp(-0.28, 0.015, sun)
-            let limb = ramp(0.89, 1, distanceSquared)
-            let current = 0.52 + 0.23 * sin(12 * globeX + 17 * globeY + 14 * globeZ)
-                + 0.25 * sin(23 * globeX - 18 * globeY + 20 * globeZ)
-            let clouds = sin(21 * globeY + 9 * globeX + 14 * globeZ + cloudDrift)
-                + 0.63 * sin(42 * globeY - 6 * globeX + 10 * globeZ)
-                + 0.36 * sin(26 * globeX + 7 * globeY - 28 * globeZ)
-            let cloudCover = ramp(1.16, 1.91, clouds) * (0.69 + 0.31 * grain)
-
-            if tile.lights > 0.09 && dark > 0.19 {
-                let lights = dark * tile.lights * (0.62 + 0.38 * grain) * (0.88 - 0.20 * cloudCover)
-                let ink: ASCIIInk = lights > 0.58 ? .cream : .gold
-                let character: Character = lights > 0.57 ? "*" : (lights > 0.31 ? "+" : ".")
-                canvas.plot(x, y, character, 0.12 + 0.74 * lights, ink)
-                return
+        fileprivate var orbit: Orbit? {
+            switch self {
+            case .sun: return nil
+            // These display orbits reserve room for each moving disc, including
+            // Mercury's larger radial swing. The bodies and paths share the projection.
+            case .mercury: return Orbit(0.182, 0.120, 92, 1.49, 0.21)
+            case .venus: return Orbit(0.322, 0.007, 138, 2.69, 0.23)
+            case .earth: return Orbit(0.437, 0.016, 182, 1.26, 0.14)
+            case .mars: return Orbit(0.540, 0.036, 242, 3.68, 0.22)
+            case .jupiter: return Orbit(0.662, 0.037, 388, 4.41, 0.18)
+            case .saturn: return Orbit(0.796, 0.039, 565, 0.44, 0.25)
+            case .uranus: return Orbit(0.913, 0.019, 780, 2.12, 0.20)
+            case .neptune: return Orbit(1.000, 0.010, 1040, 5.95, 0.15)
             }
-
-            let ink: ASCIIInk
-            let surface: Double
-            if cloudCover > 0.38 || tile.terrain == .ice {
-                ink = sun > -0.10 ? .cream : .blue
-                surface = 0.44 + 0.27 * cloudCover
-            } else if limb > 0.35 && sun > -0.12 {
-                ink = .cyan
-                surface = 0.40 + 0.20 * limb
-            } else {
-                switch tile.terrain {
-                case .water:
-                    ink = daylight > 0.28 && current > 0.71 ? .cyan : .blue
-                    surface = 0.28 + 0.17 * current
-                case .vegetation:
-                    ink = .green
-                    surface = 0.39 + 0.22 * current
-                case .dry:
-                    ink = .sand
-                    surface = 0.35 + 0.17 * current
-                case .ice:
-                    ink = .cream
-                    surface = 0.50
-                }
-            }
-
-            let brightness = 0.105 + surface * daylight * (0.80 + 0.20 * grain)
-                + limb * (0.023 + daylight * 0.065)
-            canvas.plot(x, y, glyph(brightness, grain), brightness, ink)
         }
 
-        scan(canvas, width: moonRadius, height: moonRadius) { x, y, grain in
-            let sphereX = x / moonRadius
-            let sphereY = y / moonRadius
-            let distanceSquared = sphereX * sphereX + sphereY * sphereY
-            guard distanceSquared <= 1 else { return }
-            guard moonInFront || hypot(moonX + x, moonY + y) > radius + glyphClearance else { return }
+        fileprivate var radius: Double {
+            switch self {
+            case .sun: return 0.077
+            case .mercury: return 0.024
+            case .venus: return 0.042
+            case .earth: return 0.043
+            case .mars: return 0.028
+            case .jupiter: return 0.052
+            case .saturn: return 0.044
+            case .uranus: return 0.030
+            case .neptune: return 0.028
+            }
+        }
 
-            let sphereZ = sqrt(1 - distanceSquared)
-            let sun = -0.76 * sphereX + 0.28 * sphereY + 0.59 * sphereZ
-            let daylight = ramp(-0.28, 0.91, sun)
-            let maria = peak(hypot(sphereX + 0.29, 1.3 * (sphereY - 0.21)), 0.60)
-                + 0.65 * peak(hypot(1.3 * (sphereX - 0.24), sphereY + 0.22), 0.46)
-            let crater = hypot(sphereX + 0.32, sphereY + 0.43)
-            let craterRim = peak(crater - 0.23, 0.10) * 0.13
-            let texture = 0.68 - 0.27 * maria + craterRim + 0.11 * grain
-            let brightness = 0.16 + daylight * texture
-            canvas.plot(moonX + x, moonY + y, glyph(brightness, grain), brightness, .cream)
+        fileprivate var spin: Double {
+            switch self {
+            case .sun: return 118
+            case .mercury: return 235
+            case .venus: return -275
+            case .earth: return 87
+            case .mars: return 93
+            case .jupiter: return 54
+            case .saturn: return 63
+            case .uranus: return -91
+            case .neptune: return 79
+            }
+        }
+
+        fileprivate var ink: ASCIIInk {
+            switch self {
+            case .sun: return .solarGold
+            case .saturn: return .gold
+            case .mercury: return .cream
+            case .venus, .jupiter: return .sand
+            case .earth, .uranus: return .cyan
+            case .mars: return .rose
+            case .neptune: return .blue
+            }
+        }
+
+        fileprivate var rings: Ring? {
+            switch self {
+            case .jupiter: return Ring(inner: 1.44, outer: 1.80, flattening: 0.30, tilt: 0.15, strength: 0.32)
+            case .saturn: return Ring(inner: 1.24, outer: 2.27, flattening: 0.33, tilt: 0.29, strength: 0.82)
+            case .uranus: return Ring(inner: 1.52, outer: 2.02, flattening: 0.42, tilt: 1.16, strength: 0.55)
+            case .neptune: return Ring(inner: 1.64, outer: 2.32, flattening: 0.27, tilt: -0.26, strength: 0.44)
+            default: return nil
+            }
+        }
+
+        fileprivate var moons: (major: Int, minor: Int) {
+            switch self {
+            case .earth: return (1, 0)
+            case .mars: return (2, 0)
+            case .jupiter: return (4, 111)
+            case .saturn: return (3, 290)
+            case .uranus: return (5, 24)
+            case .neptune: return (3, 13)
+            default: return (0, 0)
+            }
         }
     }
 
-    private static func drawStars(
-        _ cycle: Double,
-        in canvas: ASCIICanvas,
-        earthRadius: Double,
-        moonX: Double,
-        moonY: Double,
-        moonRadius: Double
-    ) {
-        let spacing = max(0.18, 4.8 * canvas.columnStep, 3.2 * canvas.rowStep)
-        let edgeInset = max(0.055, 2.15 * canvas.rowStep)
-        let width = max(0, canvas.halfWidth - edgeInset)
-        let height = max(0, canvas.halfHeight - edgeInset)
+    struct Placement {
+        let planet: Planet
+        let center: CGPoint
+        let radius: CGFloat
+    }
+
+    private struct MoonPlacement {
+        let center: CGPoint
+        let radius: Double
+        let isFront: Bool
+    }
+
+    private struct SatelliteOrbit {
+        let orbit: Orbit
+        let opening: Double
+        let tilt: Double
+
+        func project(_ point: CGPoint) -> (point: CGPoint, front: Bool) {
+            let y = point.y * opening
+            return (CGPoint(x: point.x * cos(tilt) - y * sin(tilt),
+                            y: point.x * sin(tilt) + y * cos(tilt)), point.y < 0)
+        }
+    }
+
+    fileprivate struct Orbit {
+        let axis: Double
+        let eccentricity: Double
+        let period: Double
+        let initial: Double
+        let perihelion: Double
+
+        init(_ axis: Double, _ eccentricity: Double, _ period: Double, _ initial: Double, _ perihelion: Double) {
+            self.axis = axis
+            self.eccentricity = eccentricity
+            self.period = period
+            self.initial = initial
+            self.perihelion = perihelion
+        }
+
+        func position(at elapsed: Double) -> CGPoint {
+            let mean = (initial + elapsed / period * 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
+            var anomaly = mean
+            for _ in 0..<4 {
+                anomaly -= (anomaly - eccentricity * sin(anomaly) - mean) / (1 - eccentricity * cos(anomaly))
+            }
+            return position(anomaly: anomaly)
+        }
+
+        func position(anomaly: Double) -> CGPoint {
+            let x = axis * (cos(anomaly) - eccentricity)
+            let y = axis * sqrt(1 - eccentricity * eccentricity) * sin(anomaly)
+            return CGPoint(x: x * cos(perihelion) - y * sin(perihelion),
+                           y: x * sin(perihelion) + y * cos(perihelion))
+        }
+    }
+
+    fileprivate struct Ring {
+        let inner: Double
+        let outer: Double
+        let flattening: Double
+        let tilt: Double
+        let strength: Double
+
+        func coordinates(_ x: Double, _ y: Double, radius: Double) -> (distance: Double, isFront: Bool) {
+            let u = x * cos(tilt) + y * sin(tilt)
+            let v = y * cos(tilt) - x * sin(tilt)
+            return (hypot(u, v / flattening) / radius, v < 0)
+        }
+
+        func contains(_ distance: Double, for body: Planet) -> Bool {
+            guard (inner...outer).contains(distance) else { return false }
+            if body == .saturn { return !(1.92...2.02).contains(distance) }
+            if body == .neptune { return abs(distance - 1.75) < 0.05 || abs(distance - 2.27) < 0.06 }
+            if body == .uranus { return abs(distance - 1.67) < 0.05 || abs(distance - 1.96) < 0.06 }
+            return true
+        }
+    }
+
+    private struct Layout {
+        let wide: Bool
+        let major: Double
+        let minor: Double
+
+        init(width: Double, height: Double) {
+            wide = width >= height
+            major = max(width, height)
+            minor = min(width, height)
+        }
+
+        var sun: CGPoint { project(.zero) }
+
+        func project(_ point: CGPoint) -> CGPoint {
+            let perspective = 1 - 0.14 * point.x
+            return screen(x: (-0.18 + 0.76 * point.x / perspective) * major,
+                          y: (0.012 + 0.80 * point.y / perspective) * minor)
+        }
+
+        private func screen(x: Double, y: Double) -> CGPoint {
+            wide ? CGPoint(x: x, y: y) : CGPoint(x: -y, y: x)
+        }
+
+        func placement(of planet: Planet, at point: CGPoint) -> Placement {
+            // Near-square screens leave less room between the projected paths.
+            let density = 0.78 + 0.22 * min(1, (major / minor - 1) / 0.40)
+            return Placement(planet: planet, center: project(point), radius: planet.radius * minor * density)
+        }
+
+        func positions(at elapsed: Double) -> [Placement] {
+            Planet.allCases.map { placement(of: $0, at: $0.orbit?.position(at: elapsed) ?? .zero) }
+        }
+
+        func detail(_ planet: Planet) -> Placement {
+            if planet == .earth {
+                let offset = major * 0.34
+                let horizontalRoom = wide ? major - offset : minor
+                let radius = min(minor * 0.63, (horizontalRoom - 0.08 * minor) / 1.90)
+                let center = wide ? CGPoint(x: offset, y: 0) : CGPoint(x: 0, y: -offset)
+                return Placement(planet: planet, center: center, radius: radius)
+            }
+            let offset = major * (planet.rings == nil ? 0.49 : 0.37)
+            let radius = min(minor * 0.68, (major - offset - 0.10 * minor) / (planet.rings?.outer ?? 1))
+            let center = wide ? CGPoint(x: offset, y: 0) : CGPoint(x: 0, y: -offset)
+            return Placement(planet: planet, center: center, radius: radius)
+        }
+
+        func camera(_ planet: Planet, elapsed: Double, progress: Double) -> Placement {
+            let overview = placement(of: planet, at: planet.orbit?.position(at: elapsed) ?? .zero)
+            let closeup = detail(planet)
+            let fraction = min(1, max(0, progress))
+            return Placement(planet: planet,
+                center: CGPoint(x: overview.center.x + (closeup.center.x - overview.center.x) * fraction,
+                                y: overview.center.y + (closeup.center.y - overview.center.y) * fraction),
+                radius: overview.radius + (closeup.radius - overview.radius) * fraction)
+        }
+    }
+
+    private static let paths: [Planet: [CGPoint]] = Dictionary(uniqueKeysWithValues: Planet.allCases.compactMap { planet in
+        guard let orbit = planet.orbit else { return nil }
+        return (planet, (0...156).map { orbit.position(anomaly: Double($0) * 2 * .pi / 156) })
+    })
+
+    static func planetPlacements(_ elapsed: Double, in bounds: CGRect) -> [Placement] {
+        projectedPlacements(in: bounds) { $0.positions(at: elapsed) }
+    }
+
+    static func cameraPlacement(for planet: Planet, elapsed: Double, progress: Double, in bounds: CGRect) -> Placement? {
+        projectedPlacements(in: bounds) { [$0.camera(planet, elapsed: elapsed, progress: progress)] }.first
+    }
+
+    #if !NIGHTLOCK_RELEASE
+    static func orbitPlacements(for planet: Planet, in bounds: CGRect) -> [Placement] {
+        projectedPlacements(in: bounds) { layout in
+            (paths[planet] ?? [.zero]).map { layout.placement(of: planet, at: $0) }
+        }
+    }
+    #endif
+
+    private static func projectedPlacements(in bounds: CGRect, placements: (Layout) -> [Placement]) -> [Placement] {
+        let unit = min(bounds.width, bounds.height) / 2
+        guard unit > 0 else { return [] }
+        let layout = Layout(width: bounds.width / (2 * unit), height: bounds.height / (2 * unit))
+        return placements(layout).map {
+            Placement(planet: $0.planet,
+                      center: CGPoint(x: bounds.midX + $0.center.x * unit, y: bounds.midY + $0.center.y * unit),
+                      radius: $0.radius * unit)
+        }
+    }
+
+    static func solarSystem(_ elapsed: Double, in canvas: ASCIICanvas, focusedPlanet: Planet? = nil,
+                            focusProgress: Double = 1, hoveredPlanet: Planet? = nil, hoverStrength: Double = 0) {
+        let layout = Layout(width: canvas.halfWidth, height: canvas.halfHeight)
+        let expansion = focusedPlanet == nil ? 0 : min(1, max(0, focusProgress))
+        let overview = layout.positions(at: elapsed).filter { $0.planet != focusedPlanet }
+        let camera = focusedPlanet.map { layout.camera($0, elapsed: elapsed, progress: expansion) }
+        let starsOccluded = (expansion < 0.75 ? overview : []) + (camera.map { [$0] } ?? [])
+        drawStars(elapsed, in: canvas, bodies: starsOccluded)
+        if expansion < 0.999 {
+            let background = expansion == 0 ? canvas : fading(canvas, opacity: 1 - expansion)
+            drawOrbits(layout, in: background)
+            drawAsteroids(elapsed, layout: layout, in: background)
+            for body in overview {
+                drawBody(body, elapsed: elapsed, sun: layout.sun, expansion: 0,
+                         hover: body.planet == hoveredPlanet ? hoverStrength : 0, in: background)
+            }
+        }
+        if let camera {
+            let sun = layout.sun
+            drawBody(camera, elapsed: elapsed, sun: sun, expansion: expansion,
+                     hover: camera.planet == hoveredPlanet ? hoverStrength * (1 - expansion) : 0, in: canvas)
+        }
+    }
+
+    private static func fading(_ canvas: ASCIICanvas, opacity: Double) -> ASCIICanvas {
+        var result = ASCIICanvas(halfWidth: canvas.halfWidth, halfHeight: canvas.halfHeight,
+            quietHalfWidth: canvas.quietHalfWidth, quietHalfHeight: canvas.quietHalfHeight,
+            columnStep: canvas.columnStep, rowStep: canvas.rowStep,
+            trace: canvas.trace.map { trace in { trace($0, $1 * opacity, $2) } },
+            glow: canvas.glow.map { glow in { glow($0, $1, $2 * opacity, $3) } }) { x, y, glyph, alpha, ink in
+                canvas.plot(x, y, glyph, alpha * opacity, ink)
+            }
+        result.finePlot = canvas.finePlot.map { plot in { plot($0, $1, $2, $3 * opacity, $4) } }
+        return result
+    }
+
+    private static func drawOrbits(_ layout: Layout, in canvas: ASCIICanvas) {
+        for planet in Planet.allCases {
+            guard let path = paths[planet] else { continue }
+            let points = path.map(layout.project)
+            let opacity = planet == .earth ? 0.36 : 0.27
+            if let trace = canvas.trace {
+                trace(points, opacity, planet.ink)
+            } else {
+                for point in points {
+                    canvas.plot(point.x, point.y, ".", opacity, planet.ink)
+                }
+            }
+        }
+    }
+
+    private static func drawAsteroids(_ elapsed: Double, layout: Layout, in canvas: ASCIICanvas) {
+        for i in 0..<113 {
+            let grain = grainAt(i, -89)
+            let angle = Double(i) * 2.399963 + elapsed * (0.013 + 0.002 * grain)
+            let radius = 0.574 + 0.034 * grain
+            let point = layout.project(CGPoint(x: radius * cos(angle), y: radius * sin(angle)))
+            canvas.plot(point.x, point.y, ".", 0.11 + 0.13 * grain, .sand)
+        }
+    }
+
+    private static func drawBody(_ body: Placement, elapsed: Double, sun: CGPoint, expansion: Double,
+                                 hover: Double, in canvas: ASCIICanvas) {
+        let planet = body.planet
+        let radius = body.radius
+        let center = body.center
+        let phase = turn(elapsed / planet.spin)
+        let sine = sin(phase)
+        let cosine = cos(phase)
+        let sunX = sun.x - center.x
+        let sunY = sun.y - center.y
+        let distance = max(0.001, hypot(sunX, sunY))
+        let lightX = planet == .sun ? -0.64 : (1 - expansion) * 0.75 * sunX / distance - 0.64 * expansion
+        let lightY = planet == .sun ? 0.28 : (1 - expansion) * 0.75 * sunY / distance + 0.28 * expansion
+
+        let coarseWeight = canvas.finePlot == nil ? 1 : ramp(2.9, 4.5, radius / canvas.rowStep)
+        let fineWeight = 1 - coarseWeight
+        if fineWeight > 0 {
+            let core = planet == .sun ? 0.48 : 0.43 + 0.10 * hover
+            canvas.glow?(center, radius, core * fineWeight, planet.ink)
+        }
+        drawHalo(body, time: elapsed, expansion: expansion, hover: hover, in: canvas)
+        if let ring = planet.rings { drawRings(ring, body: body, elapsed: elapsed, expansion: expansion, in: canvas) }
+        let majorMoons = majorMoons(around: body, elapsed: elapsed, expansion: expansion, in: canvas)
+
+        func drawSurface(spacing: Double, weight: Double,
+                         plot: (Double, Double, Character, Double, ASCIIInk) -> Void) {
+            scan(canvas, width: radius, height: radius, spacing: spacing) { x, y, grain in
+                let u = x / radius
+                let v = y / radius
+                let d2 = u * u + v * v
+                guard d2 <= 1 else { return }
+                let surfacePoint = CGPoint(x: center.x + x, y: center.y + y)
+                let feather = canvas.columnStep * spacing
+                let visibility = majorMoons.reduce(1.0) { visible, moon in
+                    guard moon.isFront, moon.radius > feather * 0.60 else { return visible }
+                    return visible * outsideDisc(surfacePoint, center: moon.center, radius: moon.radius, feather: feather)
+                }
+                guard visibility > 0 else { return }
+                let ringCoverage: Double
+                if let ring = planet.rings {
+                    let ringPoint = ring.coordinates(x, y, radius: radius)
+                    ringCoverage = ringPoint.isFront && ring.contains(ringPoint.distance, for: planet)
+                        ? 1 - 0.46 * ring.strength : 1
+                } else { ringCoverage = 1 }
+                let z = sqrt(1 - d2)
+                let sunlit = lightX * u + lightY * v + 0.66 * z
+                let illumination = ramp(-0.13, 0.87, sunlit)
+                let limb = ramp(0.77, 1, d2)
+                let sample: (opacity: Double, ink: ASCIIInk)
+                let accentGlyph: Character?
+                if planet == .earth {
+                    let axisY = 0.987 * v + 0.161 * z
+                    let axisZ = 0.987 * z - 0.161 * v
+                    let earth = earthSurface(u: u * cosine + axisZ * sine, globeY: axisY,
+                                             globeZ: axisZ * cosine - u * sine, sunlit: sunlit,
+                                             illumination: illumination, limb: limb, grain: grain, elapsed: elapsed)
+                    sample = (earth.opacity, earth.ink)
+                    accentGlyph = earth.mark
+                } else {
+                    sample = planetSurface(planet, x: u * cosine + z * sine, y: v, z: z * cosine - u * sine,
+                                           illumination: illumination,
+                                           limb: limb, grain: grain, time: elapsed)
+                    accentGlyph = nil
+                }
+                let tone = min(1, sample.opacity + fineWeight * 0.15 * (1 - 0.50 * illumination) + 0.10 * hover)
+                let edge = 1 - ramp(0.88, 1.025, d2)
+                let text = accentGlyph ?? glyph(tone, grain)
+                plot(surfacePoint.x, surfacePoint.y, text, tone * visibility * edge * ringCoverage * weight, sample.ink)
+            }
+        }
+        if fineWeight > 0, let finePlot = canvas.finePlot {
+            drawSurface(spacing: 0.64, weight: fineWeight, plot: finePlot)
+        }
+        if coarseWeight > 0 {
+            drawSurface(spacing: 1, weight: coarseWeight, plot: canvas.plot)
+        }
+
+        drawMoons(body, major: majorMoons, elapsed: elapsed, expansion: expansion, in: canvas)
+    }
+
+    private static func earthSurface(u: Double, globeY: Double, globeZ: Double, sunlit: Double, illumination: Double,
+                                     limb: Double, grain: Double, elapsed: Double) -> (opacity: Double, ink: ASCIIInk, mark: Character?) {
+        let longitude = atan2(u, globeZ) * 180 / .pi
+        let latitude = asin(min(1, max(-1, globeY))) * 180 / .pi
+        let tile = earthAtlas[atlasIndex(longitude, latitude)]
+        let slow = elapsed * 0.045
+        let winds = sin(21 * globeY + 10 * u + 14 * globeZ + slow)
+            + 0.63 * sin(41 * globeY - 6 * u + 10 * globeZ - 0.7 * slow)
+            + 0.34 * sin(25 * u + 7 * globeY - 28 * globeZ + 1.8 * slow)
+        let cloud = ramp(0.82, 1.74, winds)
+        let fog = ramp(0.50, 0.94, 0.50 + 0.50 * sin(11 * globeY - 8 * u + 5 * globeZ - 0.7 * slow))
+        let night = 1 - ramp(-0.30, 0.20, sunlit)
+        let storm = peak((elapsed + 3.6).truncatingRemainder(dividingBy: 17.6) - 0.70, 0.62)
+        let stormCore = peak(hypot(u - 0.30, 1.4 * (globeY + 0.23)), 0.18)
+        if cloud > 0.47 && stormCore > 0.05 && storm > 0 {
+            let charge = min(0.9, 0.23 + 0.63 * storm * stormCore)
+            return (max(illumination * 0.4, charge), .violet, "*")
+        }
+        if tile.lights > 0.13 && night > 0.18 {
+            let lights = night * tile.lights * (0.59 + 0.41 * grain) * (0.94 - 0.41 * cloud)
+            return (0.12 + 0.81 * lights + 0.10 * illumination, lights > 0.49 ? .cream : .gold, nil)
+        }
+        let rain = sin(42 * globeY + 8 * u - elapsed * 1.25)
+        if cloud > 0.75 && rain > 0.62 && grain > 0.68 {
+            return (0.20 + 0.25 * illumination, .cyan, "/")
+        }
+        if cloud > 0.59 || tile.terrain == .ice {
+            return (0.13 + illumination * (0.51 + 0.29 * cloud) + fog * 0.03, sunlit > -0.03 ? .cream : .cyan, nil)
+        }
+        if limb > 0.48 && sunlit > -0.12 {
+            return (0.18 + 0.31 * illumination + 0.17 * limb, .cyan, nil)
+        }
+        let currents = 0.5 + 0.5 * sin(19 * u + 10 * globeY - 12 * globeZ + slow)
+        let ink: ASCIIInk
+        let tone: Double
+        switch tile.terrain {
+        case .water:
+            ink = currents > 0.69 && illumination > 0.35 ? .cyan : .blue
+            tone = 0.33 + 0.18 * currents
+        case .vegetation:
+            ink = .green
+            tone = 0.42 + 0.22 * currents
+        case .dry:
+            ink = .sand
+            tone = 0.42 + 0.12 * currents
+        case .ice:
+            ink = .cream
+            tone = 0.53
+        }
+        return (0.12 + (tone + fog * 0.08) * illumination + 0.08 * cloud, ink, nil)
+    }
+
+    private static func planetSurface(_ planet: Planet, x: Double, y: Double, z: Double, illumination: Double,
+                                      limb: Double, grain: Double, time: Double) -> (Double, ASCIIInk) {
+        let noise = sin(12 * x + 17 * y + 10 * z) * sin(18 * x - 5 * y - 16 * z)
+        let drift = time * 0.048
+        let atmosphere = sin(15 * y + 3 * x + 4 * z + drift)
+        if planet == .sun {
+            let fabric = 0.51 + 0.17 * sin(12 * x - 6 * y + 13 * z + drift)
+                + 0.18 * noise + 0.14 * grain
+            let highlight = ramp(0.47, 0.85, fabric)
+            return (0.48 + fabric * 0.41 + limb * 0.08, highlight > 0.56 ? .solarHighlight : .solarGold)
+        }
+
+        let tone: Double
+        let ink: ASCIIInk
+        switch planet {
+        case .mercury:
+            let crater = hypot(x + 0.24, 1.3 * (y - 0.27))
+            tone = 0.53 + 0.17 * noise + 0.25 * peak(crater - 0.33, 0.10)
+            ink = .cream
+        case .venus:
+            tone = 0.62 + 0.14 * atmosphere + 0.13 * noise
+            ink = atmosphere > 0.15 ? .gold : .cream
+        case .mars:
+            let desert = sin(8 * x + 9 * z + 4 * y) * cos(10 * y - 9 * z)
+            tone = 0.46 + 0.23 * desert + 0.20 * abs(y)
+            ink = abs(y) > 0.87 ? .cream : (desert > 0.29 ? .sand : .rose)
+        case .jupiter:
+            let bands = sin(19 * y + 0.73 * sin(8 * x + 7 * z) + drift)
+            let storm = hypot(1.1 * (x + 0.20), 2.25 * (y + 0.32))
+            tone = 0.55 + 0.16 * bands + 0.10 * noise + 0.13 * peak(storm - 0.12, 0.12)
+            ink = storm < 0.22 && z > -0.18 ? .rose : (bands > 0.25 ? .cream : .sand)
+        case .saturn:
+            let banding = sin(17 * y + 0.21 * noise)
+            tone = 0.57 + 0.13 * banding + 0.10 * atmosphere
+            ink = banding > 0.43 ? .cream : .gold
+        case .uranus:
+            let slant = 0.6 * y - 0.8 * x
+            tone = 0.57 + 0.12 * sin(14 * slant + 0.33 * noise)
+            ink = slant > 0.15 ? .cyan : .green
+        case .neptune:
+            let weather = sin(18 * y - 3 * x + drift)
+            tone = 0.54 + 0.15 * weather + 0.12 * noise
+            ink = weather > 0.40 ? .cyan : .blue
+        case .sun, .earth:
+            tone = 0.54
+            ink = planet.ink
+        }
+        let brighterRim = planet == .venus || planet == .uranus || planet == .neptune
+        return (0.12 + tone * illumination * (0.92 + 0.18 * grain) + limb * (brighterRim ? 0.14 : 0.08), ink)
+    }
+
+    private static func drawRings(_ ring: Ring, body: Placement, elapsed: Double, expansion: Double,
+                                  in canvas: ASCIICanvas) {
+        let radius = body.radius
+        let planet = body.planet
+        let lanes: [Double]
+        switch planet {
+        case .saturn: lanes = [1.29, 1.43, 1.59, 1.76, 1.86, 2.07, 2.17, 2.24]
+        case .jupiter: lanes = [1.49, 1.74]
+        case .uranus: lanes = [1.67, 1.96]
+        default: lanes = [1.75, 2.27]
+        }
+        let tiltCos = cos(ring.tilt), tiltSin = sin(ring.tilt)
+        func project(_ angle: Double, at lane: Double) -> (point: CGPoint, front: Bool) {
+            let u = lane * radius * cos(angle)
+            let v = lane * radius * ring.flattening * sin(angle)
+            return (CGPoint(x: body.center.x + u * tiltCos - v * tiltSin,
+                            y: body.center.y + u * tiltSin + v * tiltCos), v < 0)
+        }
+        let overviewCount = planet == .saturn ? 124 : 64
+        let closeupCount = planet == .saturn ? 370 : 175
+        let feather = 0.8 * canvas.columnStep
+        let plot = canvas.finePlot ?? canvas.plot
+        for index in 0..<closeupCount {
+            let appearance = index < overviewCount ? 1 : ramp(0.16, 0.82, expansion)
+            guard appearance > 0 else { continue }
+            let dust = grainAt(index, 473)
+            let size = grainAt(index, 291)
+            let band = lanes[index % lanes.count]
+            let spread = planet == .saturn ? 0.047 : 0.032
+            let distance = band + (dust - 0.5) * 2 * spread
+            guard ring.contains(distance, for: planet) else { continue }
+            // Faster particles follow the inner bands of the same inclined ring plane.
+            let period = 20 * pow(distance / ring.inner, 1.5)
+            let angle = turn(elapsed / period + Double(index) * 0.618033989)
+            let sample = project(angle, at: distance)
+            let coverage = sample.front ? 1 : outsideDisc(sample.point, center: body.center, radius: radius, feather: feather)
+            guard coverage > 0 else { continue }
+            let brightness = (0.20 + 0.56 * size + 0.12 * expansion) * (0.56 + 0.44 * ring.strength)
+            let ink: ASCIIInk = size > 0.61 ? .cream : planet.ink
+            let mark: Character = size > 0.94 ? "*" : size > 0.77 ? "+" : size > 0.57 ? ":" : "."
+            plot(sample.point.x, sample.point.y, mark, brightness * coverage * appearance, ink)
+        }
+    }
+
+    private static func drawHalo(_ body: Placement, time: Double, expansion: Double, hover: Double,
+                                 in canvas: ASCIICanvas) {
+        let isSun = body.planet == .sun
+        let strength = isSun ? 0.25 + 0.025 * sin(time * 0.22) : 0.18 - 0.03 * expansion
+        canvas.glow?(body.center, body.radius * (isSun ? 1.92 : 1.44), strength, body.planet.ink)
+        if hover > 0 {
+            let size = max(body.radius * 2.35, canvas.rowStep * 2.7)
+            canvas.glow?(body.center, size, 0.41 * hover, body.planet.ink)
+        }
+        let atmosphere = body.planet != .mercury && body.planet != .mars ? ramp(0.16, 0.93, expansion) : 0
+        let extra = isSun ? 46 : 47
+        let base = isSun ? 46 : 0
+        for i in 0..<(base + extra) {
+            let presence = i < base ? 1 : (isSun ? expansion : atmosphere)
+            guard presence > 0 else { continue }
+            let grain = grainAt(i, 173)
+            let angle = Double(i) * 2.399963 + 0.052 * time
+            let blow = sin(3 * angle + time * 0.18)
+            let distance = body.radius * (1.06 + (isSun ? 0.30 : 0.11) * grain + 0.043 * blow)
+            let brightness = (isSun ? 0.18 : 0.10) + (isSun ? 0.23 : 0.11) * grain
+            canvas.plot(body.center.x + distance * cos(angle), body.center.y + distance * sin(angle),
+                        grain > 0.68 && isSun ? ":" : ".", brightness * presence, body.planet.ink)
+        }
+    }
+
+    private static func majorMoons(around body: Placement, elapsed: Double, expansion: Double,
+                                   in canvas: ASCIICanvas) -> [MoonPlacement] {
+        let planet = body.planet
+        let radius = body.radius
+        let base = (planet.rings?.outer ?? 1) + 0.25
+        return (0..<planet.moons.major).map { index in
+            let isEarth = planet == .earth
+            let first = isEarth ? 1.53 : base
+            let axis = first + 0.42 * Double(index)
+            let period = (isEarth ? 27.3 : 13.7) * pow(axis / first, 1.5)
+            let eccentricity = isEarth ? 0.055 : 0.025 + 0.06 * grainAt(index, 151)
+            let tilt = (planet.rings?.tilt ?? 0.14) + 0.13 * Double(index)
+            let opening = 0.285 + 0.055 * Double(index)
+            let orbit = Orbit(radius * axis, eccentricity, period, turn(0.21 + 0.37 * Double(index)), 0.19)
+            let path = SatelliteOrbit(orbit: orbit, opening: opening, tilt: tilt)
+            let guide = isEarth ? 0.11 * (1 - expansion) : 0
+            if let trace = canvas.trace, guide > 0.015 {
+                var segment: [CGPoint] = []
+                for i in 0...72 {
+                    let sample = path.project(orbit.position(anomaly: turn(Double(i) / 72)))
+                    let point = CGPoint(x: body.center.x + sample.point.x, y: body.center.y + sample.point.y)
+                    if sample.front || outsideDisc(point, center: body.center, radius: radius, feather: 0) > 0 {
+                        segment.append(point)
+                    } else if !segment.isEmpty {
+                        trace(segment, guide, .cream)
+                        segment.removeAll(keepingCapacity: true)
+                    }
+                }
+                if !segment.isEmpty { trace(segment, guide, .cream) }
+            }
+            let sample = path.project(orbit.position(at: elapsed))
+            let moonRadius = radius * (isEarth ? 0.264 : max(0.046, 0.08 - 0.007 * Double(index)))
+            return MoonPlacement(center: CGPoint(x: body.center.x + sample.point.x, y: body.center.y + sample.point.y),
+                                 radius: moonRadius, isFront: sample.front)
+        }
+    }
+
+    private static func drawMoons(_ body: Placement, major: [MoonPlacement], elapsed: Double,
+                                  expansion: Double, in canvas: ASCIICanvas) {
+        let planet = body.planet
+        let radius = body.radius
+        let moons = planet.moons
+        let outerRing = planet.rings?.outer ?? 1
+        let feather = 0.9 * canvas.columnStep
+        let plot = canvas.finePlot ?? canvas.plot
+        for moon in major {
+            let centerCoverage = moon.isFront ? 1 : outsideDisc(moon.center, center: body.center, radius: radius,
+                                                                 feather: max(feather, 2 * moon.radius))
+            let detail = ramp(0.54, 1.45, moon.radius / canvas.rowStep)
+            if centerCoverage > 0 && detail < 1 {
+                plot(moon.center.x, moon.center.y, planet == .earth ? "o" : "+",
+                     (planet == .earth ? 0.88 : 0.72) * centerCoverage * (1 - detail), .cream)
+            }
+            if detail > 0 {
+                let distance = hypot(moon.center.x - body.center.x, moon.center.y - body.center.y)
+                if moon.isFront || distance + moon.radius + feather * 0.5 > radius {
+                    drawMoon(moon, around: body, opacity: detail, in: canvas)
+                }
+            }
+        }
+
+        let overviewCount = min(moons.minor, moons.major * 5)
+        for index in 0..<moons.minor {
+            let presence = index < overviewCount ? 1 : ramp(0.25, 0.83, expansion)
+            guard presence > 0 else { continue }
+            let grain = grainAt(index, 41 + moons.minor)
+            let distance = outerRing + 0.22 + 0.78 * grain
+            let orbit = Orbit(radius * distance, 0.035 + 0.08 * grain, 20 * pow(distance, 1.5),
+                              turn(Double(index) * 0.618033989), grain * 0.75)
+            let path = SatelliteOrbit(orbit: orbit, opening: 0.31 + 0.22 * grain,
+                                      tilt: (planet.rings?.tilt ?? 0.08) + 0.55 * (grain - 0.5))
+            let sample = path.project(orbit.position(at: elapsed))
+            let point = CGPoint(x: body.center.x + sample.point.x, y: body.center.y + sample.point.y)
+            let coverage = sample.front ? 1 : outsideDisc(point, center: body.center, radius: radius, feather: feather)
+            plot(point.x, point.y, grain > 0.86 ? ":" : ".", (0.16 + 0.16 * grain) * coverage * presence, .cream)
+        }
+    }
+
+    private static func outsideDisc(_ point: CGPoint, center: CGPoint, radius: Double, feather: Double) -> Double {
+        let distance = hypot(point.x - center.x, point.y - center.y) - radius
+        return feather > 0 ? ramp(-feather * 0.5, feather * 0.5, distance) : (distance >= 0 ? 1 : 0)
+    }
+
+    private static func drawMoon(_ moon: MoonPlacement, around body: Placement, opacity: Double, in canvas: ASCIICanvas) {
+        let radius = moon.radius
+        let center = moon.center
+        let feather = 0.92 * canvas.columnStep
+        let fine = radius < 2.8 * canvas.rowStep ? canvas.finePlot : nil
+        let plot = fine ?? canvas.plot
+        let spacing = fine == nil ? 1.0 : 0.64
+        scan(canvas, width: radius, height: radius, spacing: spacing) { x, y, grain in
+            let u = x / radius
+            let v = y / radius
+            let squared = u * u + v * v
+            guard squared <= 1 else { return }
+            let point = CGPoint(x: center.x + x, y: center.y + y)
+            let coverage = moon.isFront ? 1 : outsideDisc(point, center: body.center, radius: body.radius,
+                                                          feather: feather * spacing)
+            guard coverage > 0 else { return }
+            let daylight = ramp(-0.22, 0.86, -0.72 * u + 0.21 * v + 0.66 * sqrt(1 - squared))
+            let maria = peak(hypot(u + 0.32, 1.3 * (v - 0.18)), 0.59)
+                + 0.48 * peak(hypot(1.3 * (u - 0.23), v + 0.43), 0.43)
+            let texture = 0.70 - 0.24 * maria + 0.12 * grain
+            let brightness = 0.17 + daylight * texture
+            let limb = 1 - ramp(0.83, 1.03, squared)
+            plot(point.x, point.y, glyph(brightness, grain), brightness * coverage * limb * opacity, .cream)
+        }
+    }
+
+    private static func drawStars(_ elapsed: Double, in canvas: ASCIICanvas, bodies: [Placement]) {
+        let spacing = max(0.23, 7.3 * canvas.columnStep, 4.3 * canvas.rowStep)
+        let width = max(0, canvas.halfWidth - 2.0 * canvas.columnStep)
+        let height = max(0, canvas.halfHeight - 1.1 * canvas.rowStep)
         let columns = Int(width / spacing)
         let rows = Int(height / spacing)
-        let clearance = 0.55 * canvas.rowStep
         for row in -rows...rows {
             for column in -columns...columns {
                 let grain = grainAt(column + 53, row + 79)
-                guard grain > 0.25 else { continue }
-                let jitterX = (grainAt(column + 277, row - 31) - 0.5) * 0.82
-                let jitterY = (grainAt(column - 151, row + 137) - 0.5) * 0.82
-                let x = (Double(column) + jitterX) * spacing
-                let y = (Double(row) + jitterY) * spacing
+                guard grain > 0.22 else { continue }
+                let x = (Double(column) + (grainAt(column + 277, row - 31) - 0.5) * 0.83) * spacing
+                let y = (Double(row) + (grainAt(column - 151, row + 137) - 0.5) * 0.83) * spacing
                 guard abs(x) < width, abs(y) < height,
-                      hypot(x, y) > earthRadius + clearance,
-                      hypot(x - moonX, y - moonY) > moonRadius + clearance else { continue }
-                let shimmer = 0.89 + 0.11 * cos(cycle + 6 * grain)
-                let brightness = (0.15 + 0.20 * grain) * shimmer
-                let character: Character = grain > 0.96 ? "+" : grain > 0.81 ? "'" : "."
-                let ink: ASCIIInk = grain > 0.66 ? .cream : .blue
-                canvas.plot(x, y, character, brightness, ink)
+                      !bodies.contains(where: { hypot(x - $0.center.x, y - $0.center.y) < $0.radius * 1.12 }) else { continue }
+                let shimmer = 0.87 + 0.13 * cos(elapsed * 0.19 + 10 * grain)
+                let brightness = (0.14 + 0.24 * grain) * shimmer
+                let character: Character = grain > 0.97 ? "+" : grain > 0.87 ? "'" : "."
+                canvas.plot(x, y, character, brightness, grain > 0.57 ? .cream : .blueStarlight)
             }
         }
     }
 
-    // Sample from the center outward so the silhouette stays centered on any display.
-    private static func scan(
-        _ canvas: ASCIICanvas,
-        width: Double,
-        height: Double,
-        draw: (Double, Double, Double) -> Void
-    ) {
+    // Use the same cell lattice relative to the body's center on every frame.
+    private static func scan(_ canvas: ASCIICanvas, width: Double, height: Double,
+                             spacing: Double = 1, draw: (Double, Double, Double) -> Void) {
         let width = min(width, canvas.halfWidth)
         let height = min(height, canvas.halfHeight)
         let estimatedCells = 4 * width * height / (canvas.columnStep * canvas.rowStep)
-        let spacing = max(1, sqrt(estimatedCells / 3_700))
+        let spacing = max(spacing, sqrt(estimatedCells / 2_650))
         let dx = canvas.columnStep * spacing
         let dy = canvas.rowStep * spacing
         let columns = Int(width / dx)
         let rows = Int(height / dy)
         for row in -rows...rows {
             for column in -columns...columns {
-                let grain = grainAt(column, row)
-                draw(Double(column) * dx, Double(row) * dy, grain)
+                draw(Double(column) * dx, Double(row) * dy, grainAt(column, row))
             }
         }
     }
@@ -197,11 +733,12 @@ enum ASCIIPlanetaryMotion {
     }
 
     private static func glyph(_ brightness: Double, _ grain: Double) -> Character {
-        let density = brightness + (grain - 0.5) * 0.14
-        if density > 0.62 { return "#" }
-        if density > 0.45 { return grain > 0.48 ? "*" : "+" }
+        let density = brightness + (grain - 0.5) * 0.15
+        if density > 0.83 { return grain > 0.40 ? "@" : "#" }
+        if density > 0.64 { return grain > 0.25 ? "#" : "%" }
+        if density > 0.46 { return grain > 0.48 ? "*" : "+" }
         if density > 0.33 { return grain > 0.46 ? "+" : ":" }
-        if density > 0.23 { return grain > 0.57 ? "-" : ":" }
+        if density > 0.22 { return grain > 0.57 ? "-" : ":" }
         if density > 0.15 { return grain > 0.52 ? "'" : "." }
         return "."
     }

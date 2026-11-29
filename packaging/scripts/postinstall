@@ -1,4 +1,5 @@
 #!/bin/bash
 set -euo pipefail
 
-exec /usr/bin/python3 -BI "$(dirname -- "$0")/package_install.py" postinstall "$3"
+script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
+exec "$script_dir/build/python/bin/python3" -BI "$script_dir/package_install.py" postinstall "$3"

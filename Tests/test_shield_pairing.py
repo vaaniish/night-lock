@@ -37,6 +37,7 @@ class ShieldPairingTests(unittest.TestCase):
                                   save=lambda state: core.atomic_json(self.state_path, state))
         self.controller = runtime.Controller(self.policy, execute=self.execute)
         stack.enter_context(mock.patch.object(core, 'STATE_DIR', self.root))
+        stack.enter_context(mock.patch.object(core, 'RUNTIME', self.root / 'runtime.json'))
         stack.enter_context(mock.patch.object(runtime, 'peer_uid', return_value=UID))
         self.agent = stack.enter_context(mock.patch.object(runtime, 'agent_peer', return_value=True))
         stack.enter_context(mock.patch.object(runtime, 'time',
@@ -99,6 +100,7 @@ class ShieldPairingTests(unittest.TestCase):
         self.assertNotIn('pairingUri', confirm)
         self.assertEqual(self.secret_path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(base64.b32decode(json.loads(self.secret_path.read_text())['secret']), secret)
+        self.assertEqual(json.loads((self.root / 'pairing.json').read_bytes()), {'paired': True})
         self.assertEqual(json.loads(self.state_path.read_text())['lastCounter'], int(self.now // 30))
         self.assertEqual(self.request('shield_pair_begin')['error'], 'pairing_unavailable')
 
@@ -136,7 +138,9 @@ class ShieldPairingTests(unittest.TestCase):
         self.assertEqual(error, 'pairing_attempts_exhausted')
         self.assertFalse(self.secret_path.exists())
 
-    def test_reopening_qr_cannot_extend_automatic_sleep_grace(self):
+    def test_reopening_qr_keeps_production_visible_and_retains_input_failure_fallback(self):
+        finalize = mock.Mock()
+        self.controller.finish = finalize
         first, _ = self.start()
         self.controller.tick(self.now, self.mono, UID)
         self.mono += 21
@@ -148,12 +152,23 @@ class ShieldPairingTests(unittest.TestCase):
         self.mono = 100 + first['pairingExpiresIn'] - .25
         self.ready()
         self.controller.tick(self.now, self.mono, UID)
-        self.assertTrue(self.request('status')['sleepPending'])
+        status = self.request('status')
+        self.assertFalse(status['sleepPending'])
+        self.assertFalse(status['automaticSleep'])
         self.assertFalse(self.commands)
         self.mono = 100 + first['pairingExpiresIn'] + 1
         self.ready()
         self.controller.tick(self.now, self.mono, UID)
+        self.assertFalse(self.commands)
+        for second in range(3):
+            self.mono += 1
+            self.controller.report(dict(unlocked=True, ready=False), self.mono)
+            self.controller.tick(self.now, self.mono, UID)
+            if second < 2:
+                self.assertFalse(self.commands)
         self.assertEqual(self.commands, [['/usr/bin/pmset', 'sleepnow']])
+        self.assertTrue(self.request('status')['blocked'])
+        finalize.assert_not_called()
 
 
 if __name__ == '__main__':

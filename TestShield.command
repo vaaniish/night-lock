@@ -4,7 +4,7 @@ project_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 cd "$project_dir"
 trap 'printf "\nТест не запущен или остановлен с ошибкой. Сообщение выше поможет её исправить.\nНажмите Enter, чтобы закрыть окно.\n"; read -r' ERR
 printf 'NightLock: полный тест защиты на 60 секунд.\nНа весь экран: «15 минут», ввод кода и «Полностью отключить защиту».\nКлавиатура и сочетания клавиш блокируются; цифры и Backspace работают только в поле кода.\nБез продления через 20 секунд запрашивается сон.\nНезависимый процесс остановит тест через 60 секунд.\nПароль администратора вводится только здесь, в Терминале.\n\n'
-if [ ! -d "$project_dir/build/NightLock.app" ]; then
+if [[ ! -d $project_dir/build/NightLock.app || ! -x $project_dir/build/python/bin/python3 ]]; then
     bash "$project_dir/build.sh"
 fi
 if [ -d '/Library/Application Support/NightLock' ]; then
