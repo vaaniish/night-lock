@@ -870,6 +870,23 @@ class UninstallTests(unittest.TestCase):
         self.deactivate.assert_not_called()
         self.assertTrue(self.public.exists())
 
+    def test_public_bundle_can_belong_to_the_target_user(self):
+        owner = self.public.stat().st_uid
+        with mock.patch.object(manage.os, 'geteuid', return_value=owner + 1):
+            self.assertTrue(manage.recognized_app(self.public, owner=owner))
+            with self.assertRaisesRegex(ValueError, 'Unexpected NightLock installation component'):
+                manage.recognized_app(self.public, owner=owner + 2)
+
+    def test_symlinked_public_app_contents_preserves_installation(self):
+        contents = self.public / 'Contents'
+        original = self.public / 'original'
+        contents.rename(original)
+        contents.symlink_to(original, target_is_directory=True)
+        with self.assertRaises(OSError):
+            self.uninstall()
+        self.deactivate.assert_not_called()
+        self.assertTrue(self.public.exists())
+
     def test_symlinked_launchd_definition_preserves_installation(self):
         self.plists[0].unlink()
         self.plists[0].symlink_to(self.other_file)

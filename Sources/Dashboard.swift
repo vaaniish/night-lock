@@ -46,6 +46,20 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
         case deferredUntil(TimeInterval)
     }
 
+    enum ServiceSetupIssue: Equatable {
+        case moveToApplications, canceled, failed, pauseRequired, pauseFailed
+
+        var titleKey: String {
+            switch self {
+            case .moveToApplications: return "serviceSetupMoveTitle"
+            case .canceled: return "serviceSetupCanceled"
+            case .failed: return "serviceSetupFailed"
+            case .pauseRequired: return "serviceSetupPauseTitle"
+            case .pauseFailed: return "quitStopFailed"
+            }
+        }
+    }
+
     private struct PairingStatus: Decodable {
         let paired: Bool
     }
@@ -83,9 +97,13 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
     private(set) var pairingStatusLabel = NSTextField(labelWithString: "")
     private(set) var pairingStatusDot = NSImageView()
     var pairingOverlay: DashboardPairingOverlay?
-    var busy: Bool { saving || launching || pairingOverlay != nil || uninstallSheetOpen }
+    var busy: Bool {
+        saving || launching || pairingOverlay != nil || uninstallSheetOpen || serviceSetupWorking || serviceSetupSheetOpen
+    }
     private var authenticatorPaired: Bool?
-    private var canManageAuthenticator: Bool { !busy && !checkingPermission && !accessSheetOpen }
+    private var canManageAuthenticator: Bool {
+        serviceSetupRequirement == .ready && !busy && !checkingPermission && !accessSheetOpen
+    }
     private(set) var accessReady = false
     var waitingForPermission = false
     var checkingPermission = false
@@ -95,6 +113,13 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
     private var uninstallSheetOpen = false
     private var uninstallInProgress = false
     private var technicalFilterPaused = false
+    private var serviceSetupRequirement = ServiceBootstrap.Requirement.ready
+    private var startedInitialServiceSetup = false
+    private var serviceSetupWorking = false
+    private var serviceSetupSheetOpen = false
+    var readServiceSetupRequirement: () -> ServiceBootstrap.Requirement = ServiceBootstrap.requirement
+    var runServiceSetup: (ServiceBootstrap.Requirement, @escaping (ServiceBootstrap.Outcome) -> Void) -> Void = ServiceBootstrap.run
+    var presentServiceSetupSheet: (NSWindow, ServiceSetupIssue, @escaping (Bool) -> Void) -> Void = DashboardController.presentSetupSheet
     var runPermissionHelper: (String, @escaping (Int32?) -> Void) -> Void = DashboardController.runPermissionCommand
     var runScheduleHelper: (String, @escaping (ScheduleOutcome) -> Void) -> Void = DashboardController.runScheduleCommand
     var keepServiceOnQuit: () -> Bool = { AppPreferences.keepServiceOnQuit }
@@ -141,6 +166,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
     func windowShouldClose(_ sender: NSWindow) -> Bool { canCloseDashboard }
     private var canCloseDashboard: Bool {
         pairingOverlay?.isSubmitting != true && !uninstallSheetOpen && !uninstallInProgress
+            && !serviceSetupWorking && !serviceSetupSheetOpen
     }
 
     func label(_ key: String, size: CGFloat = 14, weight: NSFont.Weight = .regular, secondary: Bool = false) -> NSTextField {
@@ -340,7 +366,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
         NSApp.mainMenu = Self.makeMainMenu(accessTarget: self)
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         refreshStatus()
-        beginAccessSetupOnOpen()
+        beginServiceSetupOnOpen()
     }
 
     static func makeMainMenu(accessTarget: DashboardController? = nil) -> NSMenu {
@@ -353,6 +379,10 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
         let access = applicationMenu.addItem(withTitle: L10n.text("configureAccess"),
                                              action: #selector(configureAccess), keyEquivalent: "")
         access.target = accessTarget
+        let service = applicationMenu.addItem(withTitle: L10n.text("serviceSetupMenu"),
+                                              action: #selector(configureService), keyEquivalent: "")
+        service.target = accessTarget
+        service.isHidden = accessTarget?.serviceSetupRequirement == .ready || accessTarget == nil
         let uninstall = applicationMenu.addItem(withTitle: L10n.text("uninstallMenu"),
                                                 action: #selector(requestUninstall), keyEquivalent: "")
         uninstall.target = accessTarget
@@ -375,7 +405,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc func showLifecycleSettings() {
-        guard !busy, !accessSheetOpen else { return }
+        guard serviceSetupRequirement == .ready, !busy, !accessSheetOpen else { return }
         let settings = prepareSettingsWindow()
         (settings.contentViewController as? LifecycleSettingsViewController)?.refreshAutoStart()
         settings.makeKeyAndOrderFront(nil)
@@ -398,7 +428,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func makeLifecycleSettingsContent() -> LifecycleSettingsViewController {
         LifecycleSettingsViewController(readAutoStart: readServiceAutoStart) { [weak self] enabled, completion in
-            guard let self, !self.busy else { completion(.failed); return }
+            guard let self, self.serviceSetupRequirement == .ready, !self.busy else { completion(.failed); return }
             self.setLaunching(true)
             self.runScheduleHelper("service-autostart \(enabled ? "--enable" : "--disable")") { [weak self] result in
                 self?.setLaunching(false)
@@ -409,7 +439,8 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc func quitRequested() {
         guard !saving, !launching, canCloseDashboard, !accessSheetOpen else { return }
-        guard !keepServiceOnQuit(), readRuntime()?.paused == false else {
+        guard serviceSetupRequirement == .ready || serviceSetupRequirement == .update,
+              !keepServiceOnQuit(), readRuntime()?.paused == false else {
             terminateDashboard()
             return
         }
@@ -423,7 +454,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc func requestUninstall() {
-        guard !busy, !accessSheetOpen, !uninstallSheetOpen, !checkingPermission,
+        guard serviceSetupRequirement == .ready, !busy, !accessSheetOpen, !uninstallSheetOpen, !checkingPermission,
               let host = NSApp.keyWindow ?? window, host.attachedSheet == nil else { return }
         uninstallSheetOpen = true
         updateActionAvailability()
@@ -518,7 +549,8 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
         let applied = config?.displaySchedule
         let eligible = config?.scheduleConfigured == true && applied?.startMinute == dial.start
             && applied?.endMinute == dial.end && applied?.isBlocked(at: now) == true
-        startNowButton.isEnabled = eligible && accessReady && !testActive && !busy && !checkingPermission
+        startNowButton.isEnabled = serviceSetupRequirement == .ready
+            && eligible && accessReady && !testActive && !busy && !checkingPermission
     }
     @objc func edited() {
         pendingScheduleResult = nil
@@ -641,8 +673,111 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
         content.addSubview(overlay, positioned: .above, relativeTo: nil)
         overlay.focusCodeEntry()
     }
+    func beginServiceSetupOnOpen() {
+        guard window != nil, !startedInitialServiceSetup else { return }
+        startedInitialServiceSetup = true
+        configureService()
+    }
+
+    @objc func configureService() {
+        guard let window, window.attachedSheet == nil, !busy, !checkingPermission, !accessSheetOpen else { return }
+        updateServiceSetupRequirement(readServiceSetupRequirement())
+        switch serviceSetupRequirement {
+        case .ready:
+            beginAccessSetupOnOpen()
+        case .moveToApplications:
+            showServiceSetupIssue(.moveToApplications)
+        case .install, .update:
+            setServiceSetupWorking(true)
+            runServiceSetup(serviceSetupRequirement) { [weak self] outcome in
+                self?.finishServiceSetup(outcome)
+            }
+        }
+    }
+
+    private func updateServiceSetupRequirement(_ requirement: ServiceBootstrap.Requirement) {
+        serviceSetupRequirement = requirement
+        if let item = NSApp.mainMenu?.items.first?.submenu?.items.first(where: { $0.action == #selector(configureService) }),
+           item.target === self {
+            item.isHidden = requirement == .ready
+        }
+        updateActionAvailability()
+    }
+
+    private func setServiceSetupWorking(_ working: Bool) {
+        serviceSetupWorking = working
+        updateActionAvailability()
+    }
+
+    private func finishServiceSetup(_ outcome: ServiceBootstrap.Outcome) {
+        setServiceSetupWorking(false)
+        switch outcome {
+        case .completed:
+            updateServiceSetupRequirement(readServiceSetupRequirement())
+            guard serviceSetupRequirement == .ready else { showServiceSetupIssue(.failed); return }
+            showFeedback(nil)
+            refreshStatus()
+            beginAccessSetupOnOpen()
+        case .canceled:
+            showServiceSetupIssue(.canceled)
+        case .pauseRequired:
+            showServiceSetupIssue(.pauseRequired)
+        case .failed:
+            showServiceSetupIssue(.failed)
+        }
+    }
+
+    private func showServiceSetupIssue(_ issue: ServiceSetupIssue) {
+        guard let window else { return }
+        showFeedback(issue.titleKey)
+        serviceSetupSheetOpen = true
+        updateActionAvailability()
+        presentServiceSetupSheet(window, issue) { [weak self] confirmed in
+            guard let self else { return }
+            self.serviceSetupSheetOpen = false
+            self.updateActionAvailability()
+            guard confirmed else { return }
+            switch issue {
+            case .moveToApplications: self.terminateDashboard()
+            case .pauseRequired, .pauseFailed: self.pauseForServiceSetup()
+            case .canceled, .failed: self.configureService()
+            }
+        }
+    }
+
+    private func pauseForServiceSetup() {
+        setServiceSetupWorking(true)
+        runScheduleHelper("stop --target-uid \(getuid()) --json") { [weak self] outcome in
+            guard let self else { return }
+            self.setServiceSetupWorking(false)
+            if outcome == .saved { self.configureService() }
+            else if outcome != .canceled { self.showServiceSetupIssue(.pauseFailed) }
+        }
+    }
+
+    static func presentSetupSheet(_ window: NSWindow, issue: ServiceSetupIssue, completion: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = L10n.text(issue.titleKey)
+        switch issue {
+        case .moveToApplications:
+            alert.informativeText = L10n.text("serviceSetupMoveDescription")
+            alert.addButton(withTitle: L10n.text("quit"))
+        case .pauseRequired:
+            alert.informativeText = L10n.text("serviceSetupPauseDescription")
+            alert.addButton(withTitle: L10n.text("serviceSetupPauseAction"))
+        case .canceled, .failed, .pauseFailed:
+            alert.addButton(withTitle: L10n.text("serviceSetupRetry"))
+        }
+        if issue != .moveToApplications {
+            alert.addButton(withTitle: L10n.text("accessLater"))
+        }
+        alert.beginSheetModal(for: window) { response in
+            completion(response == .alertFirstButtonReturn)
+        }
+    }
+
     func beginAccessSetupOnOpen() {
-        guard window != nil, !startedInitialAccessCheck else { return }
+        guard serviceSetupRequirement == .ready, window != nil, !startedInitialAccessCheck else { return }
         startedInitialAccessCheck = true
         refreshDashboardAccess(offerSetup: true)
     }
@@ -652,7 +787,8 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func refreshDashboardAccess(offerSetup: Bool = false) {
-        guard window != nil, !busy, !testActive, !checkingPermission, !accessSheetOpen else { return }
+        guard serviceSetupRequirement == .ready,
+              window != nil, !busy, !testActive, !checkingPermission, !accessSheetOpen else { return }
         checkPermissionCapability { [weak self] result in
             guard let self else { return }
             self.receivedPermissionCheck(result)
@@ -718,11 +854,15 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSWindowDelega
         updateActionAvailability()
     }
     func updateActionAvailability() {
-        let ready = accessReady && !checkingPermission && !accessSheetOpen
+        let ready = serviceSetupRequirement == .ready && accessReady && !checkingPermission && !accessSheetOpen
         testButton.isEnabled = !busy && (ready || testActive)
         save.isEnabled = !busy && ready
-        save.toolTip = accessReady ? L10n.text("scheduleNextDay") + " " + L10n.text("scheduleStartNowHint")
-            : L10n.text("accessRequiredToApply")
+        if serviceSetupRequirement != .ready {
+            save.toolTip = L10n.text("serviceSetupMenu")
+        } else {
+            save.toolTip = accessReady ? L10n.text("scheduleNextDay") + " " + L10n.text("scheduleStartNowHint")
+                : L10n.text("accessRequiredToApply")
+        }
         save.setAccessibilityHelp(save.toolTip)
         dial.allowsEditing = !busy
         updateStartAvailability()

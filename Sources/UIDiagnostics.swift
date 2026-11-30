@@ -31,6 +31,7 @@ enum UIDiagnostics {
         AppPreferences.previewAnimation = .radioWaves
         defer { AppPreferences.previewAnimation = nil }
         try dashboardChecks()
+        serviceSetupChecks()
         for (locale, _) in AppPreferences.languages {
             AppPreferences.previewLanguage = locale
             scheduleAuthorizationChecks()
@@ -229,6 +230,97 @@ enum UIDiagnostics {
         dashboard.quitRequested()
         finishStop?(.saved)
         precondition(terminations == 2)
+    }
+
+    static func serviceSetupChecks() {
+        precondition(ServiceBootstrap.isInApplications(URL(fileURLWithPath: "/Applications/NightLock.app")))
+        precondition(!ServiceBootstrap.isInApplications(URL(fileURLWithPath: "/Volumes/NightLock/NightLock.app")))
+        let process = Process()
+        let signature = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = ["--display", "--verbose=4", Bundle.main.bundleURL.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = signature
+        do { try process.run() } catch { preconditionFailure("Could not read the app code signature") }
+        let details = String(decoding: signature.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, let hash = ServiceBootstrap.runningCodeHash() else {
+            preconditionFailure("The running app must have a valid code signature")
+        }
+        precondition(details.split(separator: "\n").contains("CDHash=\(hash)"),
+                     "The running process code hash must match the signed bundle")
+        precondition(ServiceBootstrap.outcome(from: Data("{\"ok\":true,\"action\":\"updated\"}".utf8)) == .completed)
+        precondition(ServiceBootstrap.outcome(from: Data("{\"ok\":false,\"error\":\"pause_required\"}".utf8)) == .pauseRequired)
+        precondition(ServiceBootstrap.outcome(from: Data("{\"ok\":true}".utf8)) == .failed)
+
+        let dashboard = DashboardController()
+        dashboard.window = dashboard.makeWindow()
+        dashboard.readRuntime = { nil }
+        var requirement = ServiceBootstrap.Requirement.moveToApplications
+        var prompts: [ServiceBootstrap.Requirement] = []
+        var issues: [DashboardController.ServiceSetupIssue] = []
+        var finishSetup: ((ServiceBootstrap.Outcome) -> Void)?
+        var finishSheet: ((Bool) -> Void)?
+        var finishStop: ((DashboardController.ScheduleOutcome) -> Void)?
+        var checks = 0
+        dashboard.readServiceSetupRequirement = { requirement }
+        dashboard.runServiceSetup = { needed, completion in
+            prompts.append(needed)
+            finishSetup = completion
+        }
+        dashboard.presentServiceSetupSheet = { _, issue, completion in
+            issues.append(issue)
+            finishSheet = completion
+        }
+        dashboard.runScheduleHelper = { command, completion in
+            precondition(command == "stop --target-uid \(getuid()) --json")
+            finishStop = completion
+        }
+        dashboard.runPermissionHelper = { command, completion in
+            precondition(command == "check-permissions")
+            checks += 1
+            completion(0)
+        }
+
+        dashboard.beginServiceSetupOnOpen()
+        dashboard.beginServiceSetupOnOpen()
+        precondition(issues == [.moveToApplications] && prompts.isEmpty && checks == 0)
+        finishSheet?(false)
+        requirement = .install
+        dashboard.configureService()
+        dashboard.configureService()
+        dashboard.configureAccess()
+        precondition(prompts == [.install] && checks == 0 && !dashboard.save.isEnabled && dashboard.busy)
+        finishSetup?(.canceled)
+        precondition(issues == [.moveToApplications, .canceled] && !dashboard.accessReady)
+        finishSheet?(true)
+        precondition(prompts == [.install, .install])
+        finishSetup?(.failed)
+        precondition(issues.last == .failed)
+        finishSheet?(false)
+
+        requirement = .update
+        dashboard.configureService()
+        finishSetup?(.pauseRequired)
+        precondition(issues.last == .pauseRequired && finishStop == nil)
+        finishSheet?(true)
+        dashboard.configureService()
+        precondition(finishStop != nil && dashboard.busy && prompts == [.install, .install, .update])
+        finishStop?(.saved)
+        precondition(prompts == [.install, .install, .update, .update])
+        requirement = .ready
+        finishSetup?(.completed)
+        precondition(checks == 1 && dashboard.accessReady && dashboard.save.isEnabled && !dashboard.busy)
+
+        let existing = DashboardController()
+        existing.window = existing.makeWindow()
+        existing.readServiceSetupRequirement = { .ready }
+        existing.runServiceSetup = { _, _ in preconditionFailure("Current services must not request authorization") }
+        existing.runPermissionHelper = dashboard.runPermissionHelper
+        existing.beginServiceSetupOnOpen()
+        existing.beginServiceSetupOnOpen()
+        precondition(checks == 2 && existing.accessReady && existing.save.isEnabled)
+        print("PASS: service setup location, single authorization, retry, pause and existing permissions")
     }
 
     static func productionRedemptionChecks() throws {

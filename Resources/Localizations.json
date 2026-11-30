@@ -174,7 +174,18 @@
     "pairCode6": "Enter the six-digit code",
     "confirmFromAuthenticator": "Enter the six-digit code from the NightLock entry in your authenticator app.",
     "settingsSection": "Settings",
-    "appliedSchedule": "Applied schedule · %1"
+    "appliedSchedule": "Applied schedule · %1",
+    "serviceSetupMenu": "Set Up NightLock Service…",
+    "serviceSetupInstallPrompt": "NightLock needs administrator permission to install its service.",
+    "serviceSetupUpdatePrompt": "NightLock needs administrator permission to update its service.",
+    "serviceSetupMoveTitle": "Move NightLock to Applications",
+    "serviceSetupMoveDescription": "Drag NightLock into Applications, then open it from there.",
+    "serviceSetupCanceled": "NightLock service setup was canceled.",
+    "serviceSetupFailed": "NightLock couldn’t set up its service.",
+    "serviceSetupRetry": "Try Again",
+    "serviceSetupPauseTitle": "Pause NightLock to Update",
+    "serviceSetupPauseDescription": "Pause NightLock protection and end any running test before updating the service.",
+    "serviceSetupPauseAction": "Pause Protection"
   },
   "ru": {
     "subtitle": "Ваше время — под защитой. Ночь — для отдыха.",
@@ -351,7 +362,18 @@
     "pairCode6": "Введите 6‑значный код",
     "confirmFromAuthenticator": "Введите шестизначный код из записи NightLock в приложении-аутентификаторе.",
     "settingsSection": "Настройки",
-    "appliedSchedule": "Текущее расписание · %1"
+    "appliedSchedule": "Текущее расписание · %1",
+    "serviceSetupMenu": "Настроить службу NightLock…",
+    "serviceSetupInstallPrompt": "Подтвердите установку службы NightLock.",
+    "serviceSetupUpdatePrompt": "Подтвердите обновление службы NightLock.",
+    "serviceSetupMoveTitle": "Переместите NightLock в «Программы»",
+    "serviceSetupMoveDescription": "Перетащите NightLock в «Программы» и откройте его оттуда.",
+    "serviceSetupCanceled": "Настройка службы NightLock отменена.",
+    "serviceSetupFailed": "Не удалось настроить службу NightLock.",
+    "serviceSetupRetry": "Повторить",
+    "serviceSetupPauseTitle": "Приостановите NightLock для обновления",
+    "serviceSetupPauseDescription": "Перед обновлением службы приостановите защиту и завершите активный тест.",
+    "serviceSetupPauseAction": "Приостановить защиту"
   },
   "es": {
     "subtitle": "Protege tu tiempo. Descansa por la noche.",
@@ -528,7 +550,18 @@
     "pairCode6": "Introduce el código de 6 dígitos",
     "confirmFromAuthenticator": "Introduce el código de seis dígitos de la entrada de NightLock en la aplicación de autenticación.",
     "settingsSection": "Ajustes",
-    "appliedSchedule": "Horario aplicado · %1"
+    "appliedSchedule": "Horario aplicado · %1",
+    "serviceSetupMenu": "Configurar el servicio de NightLock…",
+    "serviceSetupInstallPrompt": "NightLock necesita permiso de administrador para instalar su servicio.",
+    "serviceSetupUpdatePrompt": "NightLock necesita permiso de administrador para actualizar su servicio.",
+    "serviceSetupMoveTitle": "Mueve NightLock a Aplicaciones",
+    "serviceSetupMoveDescription": "Arrastra NightLock a Aplicaciones y ábrelo desde allí.",
+    "serviceSetupCanceled": "Se canceló la configuración del servicio de NightLock.",
+    "serviceSetupFailed": "NightLock no pudo configurar su servicio.",
+    "serviceSetupRetry": "Reintentar",
+    "serviceSetupPauseTitle": "Pausa NightLock para actualizar",
+    "serviceSetupPauseDescription": "Pausa la protección de NightLock y finaliza cualquier prueba activa antes de actualizar el servicio.",
+    "serviceSetupPauseAction": "Pausar protección"
   },
   "fr": {
     "subtitle": "Protégez votre temps. Retrouvez vos nuits.",
@@ -705,7 +738,18 @@
     "pairCode6": "Saisissez le code à 6 chiffres",
     "confirmFromAuthenticator": "Saisissez le code à six chiffres de l’entrée NightLock dans votre application d’authentification.",
     "settingsSection": "Réglages",
-    "appliedSchedule": "Horaire appliqué · %1"
+    "appliedSchedule": "Horaire appliqué · %1",
+    "serviceSetupMenu": "Configurer le service NightLock…",
+    "serviceSetupInstallPrompt": "NightLock requiert une autorisation administrateur pour installer son service.",
+    "serviceSetupUpdatePrompt": "NightLock requiert une autorisation administrateur pour mettre à jour son service.",
+    "serviceSetupMoveTitle": "Déplacez NightLock vers Applications",
+    "serviceSetupMoveDescription": "Faites glisser NightLock dans Applications, puis ouvrez-le depuis ce dossier.",
+    "serviceSetupCanceled": "La configuration du service NightLock a été annulée.",
+    "serviceSetupFailed": "NightLock n’a pas pu configurer son service.",
+    "serviceSetupRetry": "Réessayer",
+    "serviceSetupPauseTitle": "Mettez NightLock en pause pour la mise à jour",
+    "serviceSetupPauseDescription": "Mettez la protection NightLock en pause et terminez tout test en cours avant de mettre à jour le service.",
+    "serviceSetupPauseAction": "Mettre la protection en pause"
   },
   "pt": {
     "subtitle": "Proteja seu tempo. Descanse à noite.",
@@ -882,7 +926,18 @@
     "pairCode6": "Digite o código de 6 dígitos",
     "confirmFromAuthenticator": "Digite o código de seis dígitos da entrada do NightLock no aplicativo autenticador.",
     "settingsSection": "Definições",
-    "appliedSchedule": "Horário aplicado · %1"
+    "appliedSchedule": "Horário aplicado · %1",
+    "serviceSetupMenu": "Configurar serviço do NightLock…",
+    "serviceSetupInstallPrompt": "O NightLock precisa de permissão de administrador para instalar seu serviço.",
+    "serviceSetupUpdatePrompt": "O NightLock precisa de permissão de administrador para atualizar seu serviço.",
+    "serviceSetupMoveTitle": "Mova o NightLock para Aplicativos",
+    "serviceSetupMoveDescription": "Arraste o NightLock para Aplicativos e abra-o a partir dessa pasta.",
+    "serviceSetupCanceled": "A configuração do serviço do NightLock foi cancelada.",
+    "serviceSetupFailed": "O NightLock não conseguiu configurar seu serviço.",
+    "serviceSetupRetry": "Tentar novamente",
+    "serviceSetupPauseTitle": "Pause o NightLock para atualizar",
+    "serviceSetupPauseDescription": "Pause a proteção do NightLock e encerre qualquer teste em andamento antes de atualizar o serviço.",
+    "serviceSetupPauseAction": "Pausar proteção"
   },
   "zh": {
     "subtitle": "守护你的时间，让夜晚回归休息。",
@@ -1059,7 +1114,18 @@
     "pairCode6": "输入六位数验证码",
     "confirmFromAuthenticator": "输入身份验证器应用中 NightLock 条目的六位数验证码。",
     "settingsSection": "设置",
-    "appliedSchedule": "当前日程 · %1"
+    "appliedSchedule": "当前日程 · %1",
+    "serviceSetupMenu": "设置 NightLock 服务…",
+    "serviceSetupInstallPrompt": "NightLock 需要管理员权限才能安装服务。",
+    "serviceSetupUpdatePrompt": "NightLock 需要管理员权限才能更新服务。",
+    "serviceSetupMoveTitle": "将 NightLock 移至“应用程序”",
+    "serviceSetupMoveDescription": "将 NightLock 拖到“应用程序”，然后从该文件夹打开。",
+    "serviceSetupCanceled": "NightLock 服务设置已取消。",
+    "serviceSetupFailed": "NightLock 无法设置服务。",
+    "serviceSetupRetry": "重试",
+    "serviceSetupPauseTitle": "暂停 NightLock 以完成更新",
+    "serviceSetupPauseDescription": "更新服务前，请暂停 NightLock 保护并结束正在运行的测试。",
+    "serviceSetupPauseAction": "暂停保护"
   },
   "hi": {
     "subtitle": "अपना समय बचाएँ। रात को आराम करें।",
@@ -1236,7 +1302,18 @@
     "pairCode6": "छह अंकों का कोड दर्ज करें",
     "confirmFromAuthenticator": "ऑथेंटिकेटर ऐप में NightLock की एंट्री से छह अंकों का कोड दर्ज करें।",
     "settingsSection": "सेटिंग्स",
-    "appliedSchedule": "लागू समय-सारणी · %1"
+    "appliedSchedule": "लागू समय-सारणी · %1",
+    "serviceSetupMenu": "NightLock सेवा सेट करें…",
+    "serviceSetupInstallPrompt": "सेवा स्थापित करने के लिए NightLock को व्यवस्थापक की अनुमति चाहिए।",
+    "serviceSetupUpdatePrompt": "सेवा अपडेट करने के लिए NightLock को व्यवस्थापक की अनुमति चाहिए।",
+    "serviceSetupMoveTitle": "NightLock को Applications में ले जाएँ",
+    "serviceSetupMoveDescription": "NightLock को Applications में खींचें और वहीं से खोलें।",
+    "serviceSetupCanceled": "NightLock सेवा का सेटअप रद्द कर दिया गया।",
+    "serviceSetupFailed": "NightLock अपनी सेवा सेट नहीं कर सका।",
+    "serviceSetupRetry": "फिर कोशिश करें",
+    "serviceSetupPauseTitle": "अपडेट के लिए NightLock रोकें",
+    "serviceSetupPauseDescription": "सेवा अपडेट करने से पहले NightLock सुरक्षा रोकें और चल रहा परीक्षण पूरा करें।",
+    "serviceSetupPauseAction": "सुरक्षा रोकें"
   },
   "bn": {
     "subtitle": "আপনার সময় রক্ষা করুন। রাতে বিশ্রাম নিন।",
@@ -1413,7 +1490,18 @@
     "pairCode6": "ছয় অঙ্কের কোড লিখুন",
     "confirmFromAuthenticator": "অথেন্টিকেটর অ্যাপে NightLock-এর এন্ট্রি থেকে ছয় অঙ্কের কোড লিখুন।",
     "settingsSection": "সেটিংস",
-    "appliedSchedule": "প্রয়োগ করা সময়সূচি · %1"
+    "appliedSchedule": "প্রয়োগ করা সময়সূচি · %1",
+    "serviceSetupMenu": "NightLock পরিষেবা সেট আপ করুন…",
+    "serviceSetupInstallPrompt": "পরিষেবা ইনস্টল করতে NightLock-এর প্রশাসকের অনুমতি দরকার।",
+    "serviceSetupUpdatePrompt": "পরিষেবা আপডেট করতে NightLock-এর প্রশাসকের অনুমতি দরকার।",
+    "serviceSetupMoveTitle": "NightLock-কে Applications-এ সরান",
+    "serviceSetupMoveDescription": "NightLock-কে Applications ফোল্ডারে টেনে এনে সেখান থেকে খুলুন।",
+    "serviceSetupCanceled": "NightLock পরিষেবা সেটআপ বাতিল হয়েছে।",
+    "serviceSetupFailed": "NightLock তার পরিষেবা সেট আপ করতে পারেনি।",
+    "serviceSetupRetry": "আবার চেষ্টা করুন",
+    "serviceSetupPauseTitle": "আপডেটের জন্য NightLock বিরত রাখুন",
+    "serviceSetupPauseDescription": "পরিষেবা আপডেটের আগে NightLock সুরক্ষা বিরত রাখুন এবং চলমান পরীক্ষা শেষ করুন।",
+    "serviceSetupPauseAction": "সুরক্ষা বিরত রাখুন"
   },
   "ar": {
     "subtitle": "احمِ وقتك. واجعل الليل للراحة.",
@@ -1590,7 +1678,18 @@
     "pairCode6": "أدخل الرمز المكوّن من ٦ أرقام",
     "confirmFromAuthenticator": "أدخل الرمز المكوّن من ستة أرقام من إدخال NightLock في تطبيق المصادقة.",
     "settingsSection": "الإعدادات",
-    "appliedSchedule": "الجدول المطبّق · %1"
+    "appliedSchedule": "الجدول المطبّق · %1",
+    "serviceSetupMenu": "إعداد خدمة NightLock…",
+    "serviceSetupInstallPrompt": "يحتاج NightLock إلى إذن المسؤول لتثبيت خدمته.",
+    "serviceSetupUpdatePrompt": "يحتاج NightLock إلى إذن المسؤول لتحديث خدمته.",
+    "serviceSetupMoveTitle": "انقل NightLock إلى التطبيقات",
+    "serviceSetupMoveDescription": "اسحب NightLock إلى مجلد التطبيقات ثم افتحه من هناك.",
+    "serviceSetupCanceled": "أُلغي إعداد خدمة NightLock.",
+    "serviceSetupFailed": "تعذر على NightLock إعداد خدمته.",
+    "serviceSetupRetry": "إعادة المحاولة",
+    "serviceSetupPauseTitle": "أوقف NightLock مؤقتًا للتحديث",
+    "serviceSetupPauseDescription": "أوقف حماية NightLock مؤقتًا وأنهِ أي اختبار جارٍ قبل تحديث الخدمة.",
+    "serviceSetupPauseAction": "إيقاف الحماية مؤقتًا"
   },
   "ur": {
     "subtitle": "اپنے وقت کی حفاظت کریں۔ رات آرام کے لیے ہے۔",
@@ -1767,7 +1866,18 @@
     "pairCode6": "چھ ہندسوں کا کوڈ درج کریں",
     "confirmFromAuthenticator": "توثیق کار ایپ میں NightLock کے اندراج سے چھ ہندسوں والا کوڈ درج کریں۔",
     "settingsSection": "ترتیبات",
-    "appliedSchedule": "لاگو شدہ شیڈول · %1"
+    "appliedSchedule": "لاگو شدہ شیڈول · %1",
+    "serviceSetupMenu": "NightLock سروس سیٹ اپ کریں…",
+    "serviceSetupInstallPrompt": "سروس انسٹال کرنے کے لیے NightLock کو منتظم کی اجازت درکار ہے۔",
+    "serviceSetupUpdatePrompt": "سروس اپ ڈیٹ کرنے کے لیے NightLock کو منتظم کی اجازت درکار ہے۔",
+    "serviceSetupMoveTitle": "NightLock کو Applications میں منتقل کریں",
+    "serviceSetupMoveDescription": "NightLock کو Applications فولڈر میں کھینچیں اور وہیں سے کھولیں۔",
+    "serviceSetupCanceled": "NightLock سروس کا سیٹ اپ منسوخ ہو گیا۔",
+    "serviceSetupFailed": "NightLock اپنی سروس سیٹ اپ نہیں کر سکا۔",
+    "serviceSetupRetry": "دوبارہ کوشش کریں",
+    "serviceSetupPauseTitle": "اپ ڈیٹ کرنے کے لیے NightLock روکیں",
+    "serviceSetupPauseDescription": "سروس اپ ڈیٹ کرنے سے پہلے NightLock کا تحفظ عارضی طور پر روکیں اور جاری ٹیسٹ ختم کریں۔",
+    "serviceSetupPauseAction": "تحفظ عارضی طور پر روکیں"
   },
   "id": {
     "subtitle": "Lindungi waktumu. Istirahatlah di malam hari.",
@@ -1944,6 +2054,17 @@
     "pairCode6": "Masukkan kode 6 digit",
     "confirmFromAuthenticator": "Masukkan kode enam digit dari entri NightLock di aplikasi autentikator.",
     "settingsSection": "Pengaturan",
-    "appliedSchedule": "Jadwal yang diterapkan · %1"
+    "appliedSchedule": "Jadwal yang diterapkan · %1",
+    "serviceSetupMenu": "Siapkan layanan NightLock…",
+    "serviceSetupInstallPrompt": "NightLock memerlukan izin administrator untuk memasang layanannya.",
+    "serviceSetupUpdatePrompt": "NightLock memerlukan izin administrator untuk memperbarui layanannya.",
+    "serviceSetupMoveTitle": "Pindahkan NightLock ke Aplikasi",
+    "serviceSetupMoveDescription": "Seret NightLock ke folder Aplikasi, lalu buka dari sana.",
+    "serviceSetupCanceled": "Penyiapan layanan NightLock dibatalkan.",
+    "serviceSetupFailed": "NightLock tidak dapat menyiapkan layanannya.",
+    "serviceSetupRetry": "Coba Lagi",
+    "serviceSetupPauseTitle": "Jeda NightLock untuk Memperbarui",
+    "serviceSetupPauseDescription": "Jeda perlindungan NightLock dan akhiri pengujian aktif sebelum memperbarui layanan.",
+    "serviceSetupPauseAction": "Jeda Perlindungan"
   }
 }

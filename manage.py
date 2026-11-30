@@ -3,6 +3,7 @@
 import argparse
 import base64
 from contextlib import contextmanager, nullcontext
+import fcntl
 import getpass
 from itertools import chain
 import json
@@ -33,6 +34,27 @@ SERVICE_PLIST = Path('/Library/LaunchDaemons/' + core.SERVICE + '.plist')
 ROLLBACK_PLIST = Path('/Library/LaunchDaemons/' + core.ROLLBACK + '.plist')
 PUBLIC_APP = Path('/Applications/NightLock.app')
 PACKAGE_IDS = ('local.nightlock.pkg', 'local.nightlock.installer')
+APP_IDENTIFIER = 'local.nightlock.app'
+SERVICE_FILES = ('core.py', 'runtime.py', 'daemon.py', 'manage.py', 'schedule_plan.py')
+
+
+@contextmanager
+def setup_lock():
+    path = core.STATE_DIR.parent / '.night-lock-setup.lock'
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise ValueError('Unsafe NightLock setup lock.')
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def previous_installation():
+    return core.INSTALL.parent / '.nightlock-previous'
 
 
 def call(args, check=True):
@@ -70,17 +92,40 @@ def write_plist(path, value):
         Path(temporary).unlink(missing_ok=True)
 
 
-def install_python(destination):
-    source = PROJECT / 'build/python'
+def copy_owned_tree(source, destination):
+    shutil.copytree(source, destination, symlinks=True)
+    for path in chain((destination,), destination.rglob('*')):
+        mode = path.lstat().st_mode
+        if not stat.S_ISLNK(mode):
+            os.chown(path, 0, 0)
+            os.chmod(path, 0o755 if stat.S_ISDIR(mode) or mode & 0o111 else 0o644)
+
+
+def install_python(source, destination):
     binary = source / 'bin/python3'
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise RuntimeError('NightLock’s bundled Python is missing. Run bash build.sh or reinstall NightLock.')
-    shutil.copytree(source, destination, symlinks=True)
-    for path in chain((destination,), destination.rglob('*')):
-        if not path.is_symlink():
-            mode = path.stat().st_mode
-            os.chown(path, 0, 0)
-            os.chmod(path, 0o755 if stat.S_ISDIR(mode) or mode & 0o111 else 0o644)
+    copy_owned_tree(source, destination)
+
+
+def verify_app(path):
+    call(['/usr/bin/codesign', '--verify', '--strict', '--all-architectures',
+          '-R', f'=identifier "{APP_IDENTIFIER}"', str(path)])
+
+
+def install_code(destination, bundle):
+    source_app = bundle if bundle is not None else PROJECT / 'build/NightLock.app'
+    source_dir = source_app / 'Contents/Resources/Service' if bundle is not None else PROJECT
+    python = source_dir / 'python' if bundle is not None else PROJECT / 'build/python'
+    app = destination / 'NightLock.app'
+    copy_owned_tree(source_app, app)
+    verify_app(app)
+    install_python(python, destination / 'python')
+    for name in SERVICE_FILES:
+        target = destination / name
+        shutil.copyfile(source_dir / name, target)
+        os.chown(target, 0, 0)
+        os.chmod(target, 0o644)
 
 
 def config():
@@ -91,48 +136,41 @@ def loaded(label):
     return call(['/bin/launchctl', 'print', label], False).returncode == 0
 
 
-def install(uid):
+def disable_setup_jobs(uid):
+    call(['/bin/launchctl', 'disable', 'system/' + core.SERVICE])
+    for label in [f'user/{uid}/{core.AGENT}', f'gui/{uid}/{core.AGENT}']:
+        call(['/bin/launchctl', 'disable', label], False)
+
+
+def install(uid, *, bundle=None):
     require_root()
     if uid < 500:
         raise SystemExit('Choose a regular login account, UID >= 500.')
     pwd.getpwuid(uid)
-    app = PROJECT / 'build/NightLock.app'
-    if not app.is_dir():
+    if bundle is None and not (PROJECT / 'build/NightLock.app').is_dir():
         raise SystemExit('Run bash build.sh first.')
-    if any(os.path.lexists(p) for p in (core.INSTALL, core.STATE_DIR, AGENT_PLIST, SERVICE_PLIST)):
+    if any(os.path.lexists(p) for p in (core.INSTALL, core.STATE_DIR, AGENT_PLIST, SERVICE_PLIST,
+                                       ROLLBACK_PLIST, previous_installation())):
         raise SystemExit('An installation already exists. Use status/stop/uninstall; no files changed.')
     created = []
     try:
-        core.INSTALL.mkdir(mode=0o755)
+        core.INSTALL.mkdir(mode=0o700)
         created.append(core.INSTALL)
         core.STATE_DIR.mkdir(mode=0o700)
         created.append(core.STATE_DIR)
-        shutil.copytree(app, core.APP, symlinks=True)
-        for path in core.APP.rglob('*'):
-            if not path.is_symlink():
-                os.chown(path, 0, 0)
-                os.chmod(path, 0o755 if path.is_dir() or path == core.BINARY else 0o644)
-        os.chown(core.APP, 0, 0)
-        call(['/usr/bin/codesign', '--verify', '--strict', str(core.APP)])
-        install_python(core.INSTALL / 'python')
-        for name in ('core.py', 'runtime.py', 'daemon.py', 'manage.py', 'schedule_plan.py'):
-            target = core.INSTALL / name
-            shutil.copyfile(PROJECT / name, target)
-            os.chown(target, 0, 0)
-            os.chmod(target, 0o644)
+        install_code(core.INSTALL, bundle)
         value = core.default_config(uid)
         core.atomic_json(core.CONFIG, value, 0o644)
         core.atomic_json(core.STATE_DIR / 'state.json', core.default_state())
         runtime.public_state(value, True, 'installed_inactive')
         runtime.publish_pairing_status()
         # Disabled before writing launchd files: installation alone cannot arm a block.
-        for label in ['system/' + core.SERVICE, 'user/' + str(uid) + '/' + core.AGENT,
-                      'gui/' + str(uid) + '/' + core.AGENT]:
-            call(['/bin/launchctl', 'disable', label], False)
+        disable_setup_jobs(uid)
         write_plist(AGENT_PLIST, agent_plist())
         created.append(AGENT_PLIST)
         write_plist(SERVICE_PLIST, service_plist())
         created.append(SERVICE_PLIST)
+        core.INSTALL.chmod(0o755)
         print('Installed, inactive. No account roles or power settings were changed.')
     except BaseException:
         try:
@@ -203,35 +241,27 @@ def check_permissions():
     return ready
 
 
-def update():
+def update(*, bundle=None):
     """Replace installed code while keeping private pairing and policy state intact."""
     require_root()
     value = config()
     uid = value['targetUID']
-    source_app = PROJECT / 'build/NightLock.app'
+    source_app = bundle if bundle is not None else PROJECT / 'build/NightLock.app'
     if not source_app.is_dir():
         raise SystemExit('Run bash build.sh first.')
-    call(['/usr/bin/codesign', '--verify', '--strict', str(source_app)])
+    verify_app(source_app)
+    previous = previous_installation()
+    if os.path.lexists(previous):
+        raise ValueError('An interrupted NightLock update needs recovery.')
     stage = Path(tempfile.mkdtemp(prefix='.nightlock-update-', dir=core.INSTALL.parent))
-    previous = core.INSTALL.parent / ('.nightlock-previous-' + str(uuid.uuid4()))
     swapped = False
     try:
-        shutil.copytree(core.INSTALL, stage, dirs_exist_ok=True, symlinks=True,
-                        ignore=shutil.ignore_patterns('__pycache__', 'python'))
-        shutil.rmtree(stage / 'NightLock.app')
-        shutil.copytree(source_app, stage / 'NightLock.app', symlinks=True)
-        for name in ('core.py', 'runtime.py', 'daemon.py', 'manage.py', 'schedule_plan.py'):
-            shutil.copyfile(PROJECT / name, stage / name)
-        for path in stage.rglob('*'):
-            if not path.is_symlink():
-                os.chown(path, 0, 0)
-                executable = path == stage / 'NightLock.app/Contents/MacOS/NightLock'
-                os.chmod(path, 0o755 if path.is_dir() or executable else 0o644)
-        install_python(stage / 'python')
-        os.chmod(stage, 0o755)
-        call(['/usr/bin/codesign', '--verify', '--strict', str(stage / 'NightLock.app')])
-        # Stop before swapping code; never restore an armed marker from the staging snapshot.
-        stop(uid)
+        install_code(stage, bundle)
+        # GUI setup already requires a paused installation under the shared pairing lock.
+        if bundle is None:
+            stop(uid)
+        else:
+            disable_setup_jobs(uid)
         for name in ('config.json', 'runtime.json'):
             shutil.copyfile(core.INSTALL / name, stage / name)
             os.chmod(stage / name, 0o644)
@@ -243,13 +273,20 @@ def update():
         core.validate_config(saved)
         core.atomic_json(config_path, saved, 0o644)
         runtime.publish_pairing_status(stage / 'pairing.json')
+        os.chmod(stage, 0o755)
         core.INSTALL.rename(previous)
         try:
             stage.rename(core.INSTALL)
+            agent_created = False
             try:
+                if bundle is not None and not os.path.lexists(AGENT_PLIST):
+                    write_plist(AGENT_PLIST, agent_plist())
+                    agent_created = True
                 write_plist(SERVICE_PLIST, service_plist())
             except BaseException:
                 core.INSTALL.rename(stage)
+                if agent_created:
+                    AGENT_PLIST.unlink()
                 raise
         except BaseException:
             previous.rename(core.INSTALL)
@@ -674,64 +711,95 @@ def unpair(request_file):
     print('pair_removed')
 
 
-def installed_component(path, kind):
+def installed_component(path, kind, *, owner=None):
     try:
         metadata = path.lstat()
     except FileNotFoundError:
         return False
-    if (stat.S_IFMT(metadata.st_mode) != kind or metadata.st_uid != os.geteuid()
+    if (stat.S_IFMT(metadata.st_mode) != kind or metadata.st_uid not in (os.geteuid(), owner)
             or metadata.st_mode & 0o022):
         raise ValueError(f'Unexpected NightLock installation component at {path}.')
     return True
 
 
-def recognized_app(path):
-    if not installed_component(path, stat.S_IFDIR):
-        return False
-    if not (installed_component(path / 'Contents', stat.S_IFDIR)
-            and installed_component(path / 'Contents/Info.plist', stat.S_IFREG)):
-        raise ValueError(f'Unexpected application at {path}.')
-    with (path / 'Contents/Info.plist').open('rb') as stream:
-        value = plistlib.load(stream)
-    if (value.get('CFBundleIdentifier') != 'local.nightlock.app'
+def app_info(path, *, owner=None):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid not in (os.geteuid(), owner) or info.st_mode & 0o022:
+            raise ValueError(f'Unexpected application at {path}.')
+        contents = os.open('Contents', flags, dir_fd=fd)
+        try:
+            info = os.fstat(contents)
+            if info.st_uid not in (os.geteuid(), owner) or info.st_mode & 0o022:
+                raise ValueError(f'Unexpected application at {path}.')
+            plist = os.open('Info.plist', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=contents)
+            with os.fdopen(plist, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (os.geteuid(), owner)
+                        or info.st_mode & 0o022 or info.st_size > 32768):
+                    raise ValueError(f'Unexpected application at {path}.')
+                value = plistlib.loads(stream.read(32769))
+        finally:
+            os.close(contents)
+    finally:
+        os.close(fd)
+    if (not isinstance(value, dict) or value.get('CFBundleIdentifier') != APP_IDENTIFIER
             or value.get('CFBundleExecutable') != 'NightLock'):
         raise ValueError(f'Unexpected application at {path}.')
+    return value
+
+
+def recognized_app(path, *, owner=None):
+    if not installed_component(path, stat.S_IFDIR, owner=owner):
+        return False
+    app_info(path, owner=owner)
     return True
 
 
 def uninstall(uid=None, *, json_result=False):
     require_root()
     uid = target_uid(uid)
-    support = installed_component(core.INSTALL, stat.S_IFDIR)
-    private_state = installed_component(core.STATE_DIR, stat.S_IFDIR)
-    if support and os.path.lexists(core.CONFIG) and config()['targetUID'] != uid:
-        raise ValueError('Wrong target account')
-    if support:
-        recognized_app(core.APP)
-    public_app = recognized_app(PUBLIC_APP)
-    plists = [path for path in (AGENT_PLIST, SERVICE_PLIST, ROLLBACK_PLIST)
-              if installed_component(path, stat.S_IFREG)]
-
-    # Keep pairing and scheduling operations out while removing their state.
-    with runtime.pairing_lock() if private_state else nullcontext():
-        deactivate(uid, guard_pairing=False)
-        user_agent = f'user/{uid}/{core.AGENT}'
-        if loaded(user_agent):
-            call(['/bin/launchctl', 'bootout', user_agent])
-        if loaded(user_agent):
-            raise RuntimeError('NightLock user agent is still running.')
-        installed_packages = call(['/usr/sbin/pkgutil', '--pkgs']).stdout.splitlines()
-        for identifier in PACKAGE_IDS:
-            if identifier.encode() in installed_packages:
-                call(['/usr/sbin/pkgutil', '--forget', identifier])
-        for path in plists:
-            path.unlink()
-        if public_app:
-            shutil.rmtree(PUBLIC_APP)
-        if private_state:
-            shutil.rmtree(core.STATE_DIR)
+    with setup_lock():
+        support = installed_component(core.INSTALL, stat.S_IFDIR)
+        private_state = installed_component(core.STATE_DIR, stat.S_IFDIR)
+        if os.path.lexists(previous_installation()):
+            raise ValueError('Recover the interrupted NightLock update before uninstalling.')
+        if support and os.path.lexists(core.CONFIG) and config()['targetUID'] != uid:
+            raise ValueError('Wrong target account')
         if support:
-            shutil.rmtree(core.INSTALL)
+            recognized_app(core.APP)
+        public_app = recognized_app(PUBLIC_APP, owner=uid)
+        public_info = PUBLIC_APP.lstat() if public_app else None
+        if public_info is not None and public_info.st_uid != os.geteuid():
+            verify_app(PUBLIC_APP)
+        plists = [path for path in (AGENT_PLIST, SERVICE_PLIST, ROLLBACK_PLIST)
+                  if installed_component(path, stat.S_IFREG)]
+
+        # Keep pairing and scheduling operations out while removing their state.
+        with runtime.pairing_lock() if private_state else nullcontext():
+            deactivate(uid, guard_pairing=False)
+            user_agent = f'user/{uid}/{core.AGENT}'
+            if loaded(user_agent):
+                call(['/bin/launchctl', 'bootout', user_agent])
+            if loaded(user_agent):
+                raise RuntimeError('NightLock user agent is still running.')
+            if public_info is not None:
+                if (not recognized_app(PUBLIC_APP, owner=uid)
+                        or not os.path.samestat(public_info, PUBLIC_APP.lstat())):
+                    raise ValueError('The public NightLock app changed during removal.')
+                shutil.rmtree(PUBLIC_APP)
+            installed_packages = call(['/usr/sbin/pkgutil', '--pkgs']).stdout.splitlines()
+            for identifier in PACKAGE_IDS:
+                if identifier.encode() in installed_packages:
+                    call(['/usr/sbin/pkgutil', '--forget', identifier])
+            for path in plists:
+                path.unlink()
+            if private_state:
+                shutil.rmtree(core.STATE_DIR)
+            if support:
+                shutil.rmtree(core.INSTALL)
     if json_result:
         print(json.dumps(dict(ok=True)))
     else:
@@ -799,14 +867,19 @@ def main():
         command.add_argument('--target-uid', type=int)
         command.add_argument('--json', action='store_true')
     options = parser.parse_args()
-    if options.command == 'install': install(options.target_uid)
+    if options.command == 'install':
+        with setup_lock():
+            install(options.target_uid)
     elif options.command == 'test': activate(options.mode, options.duration)
     elif options.command == 'activate': activate()
     elif options.command == 'pair': pair(gui=options.gui, language=options.language)
     elif options.command == 'pair-inline': pair_inline(options.request_file)
     elif options.command == 'unpair': unpair(options.request_file)
-    elif options.command == 'update': update()
-    elif options.command == 'update-for-test': update(); prepare_test()
+    elif options.command in ('update', 'update-for-test'):
+        with setup_lock():
+            update()
+            if options.command == 'update-for-test':
+                prepare_test()
     elif options.command == 'launch-test':
         selected = dict(startMinute=options.start_minute, endMinute=options.end_minute, timeZone=options.time_zone)
         value = activate('shield', options.duration, sleep_enabled=False, display=selected, quiet=True)
